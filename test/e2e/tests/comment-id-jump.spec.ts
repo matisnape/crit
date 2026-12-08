@@ -164,6 +164,42 @@ test.describe('Jump to a comment by ID', () => {
     await expect(page.locator('body')).toHaveClass(/hide-resolved/);
   });
 
+  test('CRIT-09.1 resolving a file comment opened at #<id> collapses its card', async ({ page, request }) => {
+    const [line] = await hunkLines(request, FILE);
+    const c = await addComment(request, FILE, line, 'Resolve me after the jump');
+    await loadPage(page);
+    await openFresh(page, c.id);
+    await expectJumpedTo(card(page, c.id));
+    await expect(card(page, c.id)).not.toHaveClass(/collapsed/);
+    await card(page, c.id).locator('.resolve-btn').click();
+    await expect(card(page, c.id)).toHaveClass(/collapsed/);
+  });
+
+  test('CRIT-09.2 resolving a review comment opened at #<id> collapses its card', async ({ page, request }) => {
+    const r = await addReviewComment(request, 'Resolve me after the jump');
+    await loadPage(page);
+    await openFresh(page, r.id);
+    const reviewCard = page.locator(`#reviewConversation .comment-card[data-comment-id="${r.id}"]`);
+    await expectJumpedTo(reviewCard);
+    await expect(reviewCard).not.toHaveClass(/collapsed/);
+    await reviewCard.locator('.resolve-btn').click();
+    await expect(reviewCard).toHaveClass(/collapsed/);
+  });
+
+  test('CRIT-09.3 a thread revealed by #<id> under Hide resolved is hidden again once re-resolved', async ({ page, request }) => {
+    const [line] = await hunkLines(request, FILE);
+    const c = await addComment(request, FILE, line, 'Revealed then re-resolved');
+    await resolve(request, FILE, c.id);
+    await expect(await request.patch('/api/ui-settings', { data: { hideResolved: true } })).toBeOK();
+    await loadPage(page);
+    await openFresh(page, c.id);
+    await expectJumpedTo(card(page, c.id));
+    await card(page, c.id).locator('.resolve-btn').click();
+    await expect(card(page, c.id)).not.toHaveClass(/collapsed/);
+    await card(page, c.id).locator('.resolve-btn').click();
+    await expect(card(page, c.id)).toHaveCount(0);
+  });
+
   test('CRIT-05.2 a hash change before the comments have loaded shows no false "not found"', async ({ page, request }) => {
     const [line] = await hunkLines(request, FILE);
     const c = await addComment(request, FILE, line, 'Early target');
