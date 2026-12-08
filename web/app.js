@@ -6434,6 +6434,9 @@
       return;
     }
     userActedThisRound = true;
+    // Drop what a #id jump forced (expanded, revealed) so the new state's default applies.
+    delete commentCollapseOverrides[commentId];
+    revealedCommentIds.delete(commentId);
     if (type === 'file') {
       refreshFileComments(filePath);
     } else {
