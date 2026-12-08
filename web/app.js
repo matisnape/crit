@@ -2861,6 +2861,12 @@
     scopeSelector: '#filesContainer',
     files: function() { return files; },
     linesFor: pierreFindRows,
+    // An exact comment or reply ID in the bar jumps like `#id` does.
+    jumpToId: function(id) {
+      if (!findCommentTarget(id)) return false;
+      jumpToCommentId(id);
+      return true;
+    },
     // With only rendered documents (a plan review) there is nothing to
     // search; leave Cmd+F to the browser.
     isActive: function() {

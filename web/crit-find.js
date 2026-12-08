@@ -39,6 +39,12 @@
   // may cache its folded text as `folded`). Files are walked from index
   // `startAt`, wrapping around, so a capped list starts where the reader is.
   // Matching is case-insensitive unless `caseSensitive`.
+  // A comment or reply ID typed into the bar (c_/r_/rp_ + hex), or null.
+  function commentIdOf(query) {
+    const m = /^#?((?:c|r|rp)_[a-f0-9]{6,})$/.exec(String(query).trim());
+    return m ? m[1] : null;
+  }
+
   function collectMatches(files, query, linesFor, caseSensitive, startAt) {
     const out = [];
     if (!query || files.length === 0) return out;
@@ -353,6 +359,8 @@
     input.addEventListener('keydown', function(e) {
       if (e.key === 'Enter') {
         e.preventDefault();
+        const id = commentIdOf(input.value);
+        if (id && opts.jumpToId && opts.jumpToId(id)) { hide(); return; }
         if (input.value !== query) { clearTimeout(inputTimer); setQuery(input.value); return; }
         go(current + (e.shiftKey ? -1 : 1));
       } else if (e.altKey && e.code === 'KeyC') {
@@ -437,7 +445,7 @@
     };
   }
 
-  const api = { createFind, collectMatches, sameMatch, unsafeCSS: UNSAFE_CSS };
+  const api = { createFind, commentIdOf, collectMatches, sameMatch, unsafeCSS: UNSAFE_CSS };
   if (typeof window !== 'undefined') {
     window.crit = window.crit || {};
     window.crit.find = api;
