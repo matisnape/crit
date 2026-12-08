@@ -335,18 +335,34 @@
       }
       return quotes;
     }
-    // Each connected range of a saved comment's quote, in mount order.
+    // Each connected range of a saved comment's quote, in mount order. A range
+    // whose line Pierre re-rendered since it was painted has collapsed (its
+    // text nodes are gone) until the repaint: it is not drawn, so it is not
+    // returned, and a jump waits for the fresh one instead of flashing nothing.
     function rangesForComment(id) {
       const out = [];
       pierreQuoteRanges.forEach(function(quotes, host) {
         if (!host.isConnected) return;
         for (let i = 0; i < quotes.length; i++) {
-          if (quotes[i].id === id) out.push(quotes[i].range);
+          if (quotes[i].id === id && !quotes[i].range.collapsed) out.push(quotes[i].range);
         }
       });
       return out;
     }
     let flashTimer = null;
+    // The comment whose quote is flashing, until the flash ends. Pierre can
+    // re-render the quote's lines while it flashes (the jump itself resizes
+    // the list); the flash is then painted again over the fresh ranges, or its
+    // old ranges, collapsed with their lines, would show nothing.
+    let flashId = null;
+    function paintFlash() {
+      const ranges = flashId ? rangesForComment(flashId) : [];
+      if (ranges.length === 0) return false;
+      const flash = new Highlight(...ranges);
+      flash.priority = 1;
+      CSS.highlights.set(PIERRE_QUOTE_FLASH, flash);
+      return true;
+    }
     return {
       setRangeCSS(value) { if (value !== css) { css = value; pierreRangeSheet.replaceSync(value); } },
       mount(host, path, quoted) {
@@ -359,6 +375,7 @@
         const quotes = pierreQuoteRangesFor(host, quoted);
         if (quotes.length) pierreQuoteRanges.set(host, quotes); else pierreQuoteRanges.delete(host);
         if (had || pierreQuoteRanges.size) schedulePierreQuoteHighlight();
+        if (flashId) paintFlash();
       },
       unmount(host) {
         unwatchNumberWidth(host);
@@ -388,13 +405,10 @@
       // pseudo can't animate, so the flash is on, then off.
       flashQuote(id) {
         if (typeof CSS === 'undefined' || !CSS.highlights || typeof Highlight === 'undefined') return false;
-        const ranges = rangesForComment(id);
-        if (ranges.length === 0) return false;
-        const flash = new Highlight(...ranges);
-        flash.priority = 1;
-        CSS.highlights.set(PIERRE_QUOTE_FLASH, flash);
+        flashId = id;
+        if (!paintFlash()) { flashId = null; return false; }
         clearTimeout(flashTimer);
-        flashTimer = setTimeout(function() { CSS.highlights.delete(PIERRE_QUOTE_FLASH); }, QUOTE_FLASH_MS);
+        flashTimer = setTimeout(function() { flashId = null; CSS.highlights.delete(PIERRE_QUOTE_FLASH); }, QUOTE_FLASH_MS);
         return true;
       },
     };
