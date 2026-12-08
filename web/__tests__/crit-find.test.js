@@ -1,6 +1,6 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { collectMatches, sameMatch } = require('../crit-find.js');
+const { collectMatches, sameMatch, commentIdOf } = require('../crit-find.js');
 
 const rowsOf = (file) => file.rows;
 const files = [
@@ -63,5 +63,18 @@ describe('sameMatch', () => {
     assert.ok(sameMatch(a, { path: 'a', side: '', line: 1, nth: 0, col: 9 }));
     assert.ok(!sameMatch(a, { path: 'a', side: 'old', line: 1, nth: 0 }));
     assert.ok(!sameMatch(a, null));
+  });
+});
+
+describe('commentIdOf', () => {
+  it('accepts comment and reply IDs and rejects other queries', () => {
+    assert.equal(commentIdOf('c_747b7d'), 'c_747b7d');
+    assert.equal(commentIdOf(' rp_5aa1d9 '), 'rp_5aa1d9');
+    assert.equal(commentIdOf('r_abcdef12'), 'r_abcdef12');
+    assert.equal(commentIdOf('#c_747b7d'), 'c_747b7d');
+    assert.equal(commentIdOf('  #rp_5aa1d9  '), 'rp_5aa1d9');
+    assert.equal(commentIdOf('c_12'), null);
+    assert.equal(commentIdOf('foo c_747b7d'), null);
+    assert.equal(commentIdOf('function'), null);
   });
 });
