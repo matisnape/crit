@@ -110,3 +110,40 @@ test('class constants are stable strings', () => {
     assert.equal(splitCommentRefs('c_000000 xc_49784e c_49784ez c_49784e_x', exists), null);
   });
 }
+
+// A suggestion's removed lines are the text the comment was made on, not
+// the current file: after the agent applies it, the file already holds the
+// new text (#1258).
+test('suggestionOriginalLines uses the stored anchor over the current file', () => {
+  const comment = { start_line: 1, end_line: 1, anchor: 'hello world' };
+  assert.deepEqual(helpers.suggestionOriginalLines(comment, 'hello\n'), ['hello world']);
+});
+
+test('suggestionOriginalLines prefers the quote, then the anchor', () => {
+  const comment = { start_line: 1, end_line: 2, quote: 'world', anchor: 'hello world\nbye' };
+  assert.deepEqual(helpers.suggestionOriginalLines(comment, 'x\ny\n'), ['world']);
+  assert.deepEqual(helpers.suggestionOriginalLines({ start_line: 1, end_line: 2, anchor: 'hello world\nbye' }, ''), ['hello world', 'bye']);
+});
+
+test('suggestionOriginalLines falls back to the file lines without an anchor', () => {
+  const comment = { start_line: 2, end_line: 3 };
+  assert.deepEqual(helpers.suggestionOriginalLines(comment, 'a\nb\nc\nd'), ['b', 'c']);
+  assert.equal(helpers.suggestionOriginalLines(comment, ''), undefined);
+});
+
+test('suggestionOriginalLines skips file-level and old-side comments', () => {
+  assert.equal(helpers.suggestionOriginalLines({ start_line: 0, end_line: 0, anchor: 'x' }, 'x'), undefined);
+  assert.equal(helpers.suggestionOriginalLines({ start_line: 1, end_line: 1, side: 'old', anchor: 'x' }, 'x'), undefined);
+});
+
+test('commentIdOf accepts comment and reply IDs and rejects other queries', () => {
+  const { commentIdOf } = helpers;
+  assert.equal(commentIdOf('c_747b7d'), 'c_747b7d');
+  assert.equal(commentIdOf(' rp_5aa1d9 '), 'rp_5aa1d9');
+  assert.equal(commentIdOf('r_abcdef12'), 'r_abcdef12');
+  assert.equal(commentIdOf('#c_747b7d'), 'c_747b7d');
+  assert.equal(commentIdOf('  #rp_5aa1d9  '), 'rp_5aa1d9');
+  assert.equal(commentIdOf('c_12'), null);
+  assert.equal(commentIdOf('foo c_747b7d'), null);
+  assert.equal(commentIdOf('function'), null);
+});

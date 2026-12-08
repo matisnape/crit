@@ -21,7 +21,7 @@
     'theme', 'lightPalette', 'darkPalette', 'codeFont', 'lineNumbers', 'boostContrast',
     'codeOverflow', 'inlineDiff', 'changeIndicators', 'unchangedContext', 'width',
     'hideResolved', 'ignoreWhitespace', 'live_hideResolved', 'customCSS', 'shortcuts',
-    'templates',
+    'templates', 'templateMeta',
     'scale',
   ];
 

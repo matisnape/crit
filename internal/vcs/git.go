@@ -375,6 +375,7 @@ type CommitInfo struct {
 	SHA      string `json:"sha"`
 	ShortSHA string `json:"short_sha"`
 	Message  string `json:"message"`
+	Body     string `json:"body,omitempty"`
 	Author   string `json:"author"`
 	Date     string `json:"date"`
 	Virtual  bool   `json:"virtual,omitempty"`
@@ -392,7 +393,8 @@ func CommitLog(baseRef, headRef, dir string) ([]CommitInfo, error) {
 	if headRef == "" {
 		headRef = "HEAD"
 	}
-	cmd := exec.Command("git", "log", "--format=%H%n%h%n%s%n%an%n%aI", baseRef+".."+headRef)
+	// NUL separates fields and RS separates records, so multi-line bodies parse safely.
+	cmd := exec.Command("git", "log", "--no-show-signature", "--format=%H%x00%h%x00%s%x00%b%x00%an%x00%aI%x1e", baseRef+".."+headRef)
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -400,22 +402,23 @@ func CommitLog(baseRef, headRef, dir string) ([]CommitInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("git log failed: %w", err)
 	}
-	output := strings.TrimSpace(string(out))
-	if output == "" {
-		return nil, nil
-	}
-	lines := strings.Split(output, "\n")
-	if len(lines)%5 != 0 {
-		return nil, fmt.Errorf("unexpected git log output: %d lines (not a multiple of 5)", len(lines))
-	}
 	var commits []CommitInfo
-	for i := 0; i < len(lines); i += 5 {
+	for _, rec := range strings.Split(string(out), "\x1e") {
+		rec = strings.TrimLeft(rec, "\n")
+		if strings.TrimSpace(rec) == "" {
+			continue
+		}
+		f := strings.Split(rec, "\x00")
+		if len(f) != 6 {
+			return nil, fmt.Errorf("unexpected git log record: %d fields", len(f))
+		}
 		commits = append(commits, CommitInfo{
-			SHA:      lines[i],
-			ShortSHA: lines[i+1],
-			Message:  lines[i+2],
-			Author:   lines[i+3],
-			Date:     lines[i+4],
+			SHA:      f[0],
+			ShortSHA: f[1],
+			Message:  f[2],
+			Body:     strings.TrimRight(strings.TrimLeft(f[3], "\r\n"), " \t\r\n"),
+			Author:   f[4],
+			Date:     strings.TrimSpace(f[5]),
 		})
 	}
 	return commits, nil
@@ -742,6 +745,30 @@ func HeadSHAInDir(dir string) (string, error) {
 		return "", fmt.Errorf("git rev-parse HEAD failed: %w", err)
 	}
 	return strings.TrimSpace(out), nil
+}
+
+var fullSHARe = regexp.MustCompile(`^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$`)
+
+// ResolveCommitSHA resolves ref (a SHA, short SHA, branch, or HEAD) to a full
+// commit SHA with git in dir. When git cannot resolve ref but it is already a
+// full 40- or 64-character hex SHA (for example a shallow CI clone that lacks
+// the object), ref is returned as-is, lowercased.
+func ResolveCommitSHA(dir, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", errors.New("empty commit")
+	}
+	// A leading dash would be read as a git option.
+	if !strings.HasPrefix(ref, "-") {
+		out, err := RunGitInDir(dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+		if sha := strings.TrimSpace(out); err == nil && fullSHARe.MatchString(sha) {
+			return strings.ToLower(sha), nil
+		}
+	}
+	if fullSHARe.MatchString(ref) {
+		return strings.ToLower(ref), nil
+	}
+	return "", fmt.Errorf("cannot resolve %q to a commit in this repository", ref)
 }
 
 // RunGitInDir runs `git <args...>` in dir and returns the stdout. Mirrors the

@@ -1,9 +1,12 @@
 package prompt
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/tomasz-tomczyk/crit/internal/userdirs"
 )
 
 const promptsSubdir = ".crit/prompts"
@@ -28,36 +31,49 @@ func hookKeyToFilename(key string) string {
 	return strings.ReplaceAll(key, ":", ".") + ".md"
 }
 
-// DiscoverPromptFile loads the first matching conventional prompt file under baseDir/.crit/prompts/.
-func DiscoverPromptFile(baseDir, hook, mode string, layer Layer) (text, sourceLabel string, ok bool) {
-	dir := filepath.Join(baseDir, promptsSubdir)
-	for _, name := range PromptFilenames(hook, mode) {
-		path := filepath.Join(dir, name)
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		label := string(layer) + ":" + filepath.ToSlash(filepath.Join(promptsSubdir, name))
-		return string(data), label, true
+// DiscoveryDir returns the directory holding conventional files for a layer
+// and the form of it used in source labels. For the project layer baseDir is
+// the project root and the directory is baseDir/<subdir>. For the global layer
+// baseDir is the home directory and globalDir is the resolved user directory
+// (XDG or legacy ~/.crit/...); its label is relative to home when possible.
+func DiscoveryDir(baseDir, subdir, globalDir string, layer Layer) (dir, label string) {
+	if layer != LayerGlobal {
+		return filepath.Join(baseDir, subdir), subdir
 	}
-	return "", "", false
+	if rel, err := filepath.Rel(baseDir, globalDir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return globalDir, rel
+	}
+	return globalDir, globalDir
 }
 
-// DiscoverPromptFileSpecific loads exactly hook+mode from a conventional
-// prompt file. Pass mode="" to load only the generic hook file.
-func DiscoverPromptFileSpecific(baseDir, hook, mode string, layer Layer) (text, sourceLabel string, ok bool) {
-	key := hook
-	if mode != "" {
-		key, _ = ResolveHookKey(hook, mode)
+func discoverPromptTemplate(baseDir, hook, mode string, layer Layer, finish bool) (*resolvedTemplate, *Problem) {
+	specific, generic := ResolveHookKey(hook, mode)
+	keys := []string{specific}
+	if specific != generic {
+		keys = append(keys, generic)
 	}
-	name := hookKeyToFilename(key)
-	path := filepath.Join(baseDir, promptsSubdir, name)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", "", false
+	dir, labelDir := DiscoveryDir(baseDir, promptsSubdir, userdirs.PromptsDir(baseDir), layer)
+	for _, key := range keys {
+		name := hookKeyToFilename(key)
+		path := filepath.Join(dir, name)
+		label := filepath.ToSlash(filepath.Join(labelDir, name))
+		data, err := os.ReadFile(path)
+		t := &resolvedTemplate{text: string(data), hook: key, source: string(layer) + ":" + label, layer: layer}
+		if err == nil {
+			return t, nil
+		}
+		if finish {
+			// A missing conventional file is normal. A broken symlink or
+			// an existing file that could not be read is a load problem.
+			if !os.IsNotExist(err) {
+				return nil, t.problem(fmt.Errorf("loading template: %w", err))
+			}
+			if _, statErr := os.Lstat(path); statErr == nil {
+				return nil, t.problem(fmt.Errorf("loading template: %w", err))
+			}
+		}
 	}
-	label := string(layer) + ":" + filepath.ToSlash(filepath.Join(promptsSubdir, name))
-	return string(data), label, true
+	return nil, nil
 }
 
 // discoveredHookPrefixes are the conventional filename prefixes recognized

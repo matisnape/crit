@@ -224,6 +224,15 @@ type FileEntry struct {
 	PreviousContent  string    `json:"-"`
 	PreviousComments []Comment `json:"-"`
 
+	// Files and plan mode: the diff base for the next round, taken at Finish
+	// (or at the round's first edit when the agent starts a round without
+	// one) and moved into PreviousContent at round-complete. Keeping it
+	// separate means an edit during the round does not change this round's
+	// diff base (#1082). See setNextBase and takeNextRoundBases.
+	nextBase         string
+	nextBaseComments []Comment
+	hasNextBase      bool
+
 	// Lazy loading: when true, Content and DiffHunks are not yet populated.
 	// Call ensureLoaded() before accessing them. Only used when >lazyFileThreshold files.
 	// Content, FileHash, DiffHunks and Lazy are published together under
@@ -235,6 +244,12 @@ type FileEntry struct {
 	// Stats for lazy files (populated from git diff --numstat)
 	LazyAdditions int `json:"-"`
 	LazyDeletions int `json:"-"`
+
+	// ListedHash is the working-tree content hash of a lazy file, computed
+	// when the file is listed so the page can invalidate stale "viewed" marks
+	// without loading the file. Unlike FileHash it is not published with
+	// Content; it is empty for range/--pr focus and deleted files.
+	ListedHash string `json:"-"`
 
 	// Orphaned: file has comments in the review file but is no longer in the session's
 	// file list (e.g., added on branch then deleted). No content or diff available.
@@ -252,6 +267,26 @@ type ShareFile struct {
 	Status    string `json:"status,omitempty"`
 	Generated bool   `json:"generated,omitempty"`
 	Encoding  string `json:"encoding,omitempty"`
+	// Lang and FileType carry a `languages` config override, the same
+	// values /api/session sends as lang and file_type. Empty when unknown
+	// (crawled preview assets), so crit-web falls back to its own detection.
+	Lang     string `json:"lang,omitempty"`
+	FileType string `json:"file_type,omitempty"`
+}
+
+// ShareLanguage returns the lang and file_type a share sends for path under
+// the `languages` rules: lang is "" unless a rule sets one, and file_type is
+// "markdown" or "code".
+func ShareLanguage(languages config.LanguageRules, path string) (lang, fileType string) {
+	return languages.Lang(path), detectFileType(languages, path)
+}
+
+// shareFileType returns fileType when it is one a share carries, else "".
+func shareFileType(fileType string) string {
+	if fileType == "markdown" || fileType == "code" {
+		return fileType
+	}
+	return ""
 }
 
 // ensureFileLoaded loads a lazy file using the session's current focus.
@@ -426,6 +461,12 @@ type Session struct {
 	RepoRoot       string
 	OutputDir      string // custom output directory for the review file (empty = RepoRoot)
 	ReviewFilePath string // centralized review file path (~/.crit/reviews/<key>.json)
+	// Ephemeral sessions never read or write review state: critJSONPath
+	// returns "". Used for throwaway snapshots such as `crit story`'s scope.
+	Ephemeral bool
+	// languages is the compiled `languages` config. SetLanguages sets it once,
+	// before the session is served; it is read without the lock afterwards.
+	languages      config.LanguageRules
 	PlanDir        string // managed storage dir for plan mode (empty for git/files)
 	ReviewRound    int
 	IgnorePatterns []string
@@ -602,9 +643,15 @@ type CritJSON struct {
 
 	PendingRemoteDeletes []RemoteRef `json:"pending_remote_deletes,omitempty"`
 
-	// ViewedFiles holds the reviewer's viewed marks by path. It is top-level
-	// rather than on CritJSONFile because Files only keeps paths with comments.
+	// ViewedFiles holds the reviewer's viewed marks by path, for views that
+	// are not a PR or MR layer. It is top-level rather than on CritJSONFile
+	// because Files only keeps paths with comments.
 	ViewedFiles map[string]ViewedFile `json:"viewed_files,omitempty"`
+	// ChangeViewedFiles holds the marks made on a PR or MR layer, keyed by
+	// the change's identity (focusKeyFor: forge, host, project and number)
+	// and then by path, so the same path in another layer or another
+	// repository's same-numbered PR keeps its own mark.
+	ChangeViewedFiles map[string]map[string]ViewedFile `json:"change_viewed_files,omitempty"`
 
 	// ReviewType distinguishes review modes. "" (zero value) = code review.
 	// "live" = live mode. Omitted from JSON when empty for back-compat.
@@ -730,12 +777,19 @@ func populateLazyFile(fe *FileEntry, fc vcs.FileChange, numstats map[string]vcs.
 	if ns, ok := numstats[fc.Path]; ok {
 		fe.LazyAdditions = ns.Additions
 		fe.LazyDeletions = ns.Deletions
-	} else if diskFallback && (fc.Status == "untracked" || fc.Status == "added") {
-		if data, err := os.ReadFile(fe.AbsPath); err == nil {
-			fe.LazyAdditions = strings.Count(string(data), "\n")
-			if len(data) > 0 && data[len(data)-1] != '\n' {
-				fe.LazyAdditions++
-			}
+	}
+	if !diskFallback || fc.Status == "deleted" {
+		return
+	}
+	data, err := os.ReadFile(fe.AbsPath)
+	if err != nil {
+		return
+	}
+	fe.ListedHash = fileHash(data)
+	if _, ok := numstats[fc.Path]; !ok && (fc.Status == "untracked" || fc.Status == "added") {
+		fe.LazyAdditions = strings.Count(string(data), "\n")
+		if len(data) > 0 && data[len(data)-1] != '\n' {
+			fe.LazyAdditions++
 		}
 	}
 }
@@ -947,7 +1001,7 @@ func newGitSession(v vcs.VCS, ignorePatterns []string, requireChanges bool) (*Se
 			OldPath:   fc.OldPath,
 			AbsPath:   absPath,
 			Status:    fc.Status,
-			FileType:  detectFileType(fc.Path),
+			FileType:  detectFileType(config.LanguageRules{}, fc.Path),
 			Generated: vcs.IsGenerated(fc.Path, s.generatedRules),
 		}
 
@@ -1108,7 +1162,7 @@ func NewSessionFromFiles(paths []string, ignorePatterns []string) (*Session, err
 			Path:      relPath,
 			AbsPath:   absPath,
 			Status:    "modified",
-			FileType:  detectFileType(absPath),
+			FileType:  detectFileType(config.LanguageRules{}, relPath),
 			Content:   string(data),
 			FileHash:  fileHash(data),
 			Comments:  []Comment{},
@@ -1144,7 +1198,7 @@ func NewSessionFromFiles(paths []string, ignorePatterns []string) (*Session, err
 // exist. See plan v4 §Lock discipline.
 func (s *Session) captureBaselineAndPersist() {
 	s.captureRoundSnapshot(s.ReviewRound)
-	if s.ReviewFilePath == "" && s.OutputDir == "" {
+	if s.Ephemeral || (s.ReviewFilePath == "" && s.OutputDir == "") {
 		return
 	}
 	if len(s.RoundSnapshots) == 0 {
@@ -1286,13 +1340,31 @@ func isBinaryExtension(ext string) bool {
 	return false
 }
 
-// detectFileType returns "markdown" for .md files, "code" for everything else.
-func detectFileType(path string) string {
+// detectFileType returns the file type a `languages` rule sets for path, or
+// else "markdown" for .md files and "code" for everything else.
+func detectFileType(languages config.LanguageRules, path string) string {
+	if fileType, ok := languages.FileType(path); ok {
+		return fileType
+	}
 	ext := strings.ToLower(filepath.Ext(path))
 	if ext == ".md" || ext == ".markdown" || ext == ".mdown" {
 		return "markdown"
 	}
 	return "code"
+}
+
+// SetLanguages applies the `languages` config: files a rule matches are
+// reclassified now, and files added later go through the same rules. Call it
+// once, before the session is served.
+func (s *Session) SetLanguages(languages config.LanguageRules) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.languages = languages
+	for _, f := range s.Files {
+		if f.FileType == "markdown" || f.FileType == "code" {
+			f.FileType = detectFileType(languages, f.Path)
+		}
+	}
 }
 
 // FileByPath returns the FileEntry for a given relative path, or nil.
@@ -2147,7 +2219,7 @@ func (s *Session) EnsureFileEntry(path string) bool {
 		Path:      path,
 		AbsPath:   absPath,
 		Status:    status,
-		FileType:  detectFileType(path),
+		FileType:  detectFileType(s.languages, path),
 		Content:   string(data),
 		FileHash:  fileHash(data),
 		Comments:  []Comment{},
@@ -2274,6 +2346,8 @@ func (s *Session) LoadShareFilesFromDisk() []ShareFile {
 		orphaned              bool
 		generated             bool
 		hasUnresolvedComments bool
+		lang                  string
+		fileType              string
 	}
 	infos := make([]fileInfo, 0, len(s.Files))
 	for _, f := range s.Files {
@@ -2284,7 +2358,16 @@ func (s *Session) LoadShareFilesFromDisk() []ShareFile {
 				break
 			}
 		}
-		infos = append(infos, fileInfo{path: f.Path, absPath: f.AbsPath, status: f.Status, orphaned: f.Orphaned, generated: f.Generated, hasUnresolvedComments: hasUnresolved})
+		infos = append(infos, fileInfo{
+			path:                  f.Path,
+			absPath:               f.AbsPath,
+			status:                f.Status,
+			orphaned:              f.Orphaned,
+			generated:             f.Generated,
+			hasUnresolvedComments: hasUnresolved,
+			lang:                  s.languages.Lang(f.Path),
+			fileType:              shareFileType(f.FileType),
+		})
 	}
 	s.mu.RUnlock()
 
@@ -2307,7 +2390,14 @@ func (s *Session) LoadShareFilesFromDisk() []ShareFile {
 		if err != nil {
 			continue // file may have been removed since session started
 		}
-		files = append(files, ShareFile{Path: fi.path, Content: string(data), Status: fi.status, Generated: fi.generated})
+		files = append(files, ShareFile{
+			Path:      fi.path,
+			Content:   string(data),
+			Status:    fi.status,
+			Generated: fi.generated,
+			Lang:      fi.lang,
+			FileType:  fi.fileType,
+		})
 	}
 	return files
 }
@@ -2379,9 +2469,23 @@ func (s *Session) PlanHook() string {
 }
 
 // setWaitingForAgent marks whether the session is in the "waiting for agent edits" phase.
+// Entering it (Finish) resets the edit count, so the waiting screen counts only
+// the agent's edits, not edits made while the reviewer was still reviewing.
+// In files and plan mode it also takes each markdown file's next diff base:
+// the content as the reviewer finished it.
 func (s *Session) setWaitingForAgent(v bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if v && !s.waitingForAgent {
+		s.pendingEdits = 0
+		if s.Mode != "git" {
+			for _, f := range s.Files {
+				if f.FileType == "markdown" && f.Status != "deleted" && !f.Lazy {
+					f.setNextBase()
+				}
+			}
+		}
+	}
 	s.waitingForAgent = v
 }
 
@@ -2454,6 +2558,7 @@ func (s *Session) ClearAllComments() {
 		f.Comments = []Comment{}
 		f.PreviousComments = nil
 		f.PreviousContent = ""
+		f.clearNextBase()
 		filtered = append(filtered, f)
 	}
 	s.Files = filtered
@@ -2463,8 +2568,8 @@ func (s *Session) ClearAllComments() {
 	s.lastCritJSONMtime = time.Time{}
 	s.pendingWrite = false
 	s.waitingForAgent = false
-	// Cleanup also resets the watcher's round state. A detected fixture edit
-	// must not suppress the next markdown PreviousContent snapshot.
+	// Cleanup also resets the watcher's round state (with each file's next
+	// base, cleared above), so a detected fixture edit does not carry over.
 	s.pendingEdits = 0
 	s.lastRoundEdits = 0
 	critPath := s.critJSONPath()
@@ -2551,7 +2656,7 @@ func (s *Session) ChangeBaseBranch(branch string) error { //nolint:gocyclo // in
 			OldPath:   fc.OldPath,
 			AbsPath:   absPath,
 			Status:    fc.Status,
-			FileType:  detectFileType(fc.Path),
+			FileType:  detectFileType(s.languages, fc.Path),
 			Comments:  []Comment{},
 			Generated: vcs.IsGenerated(fc.Path, generatedRules),
 		}
@@ -2719,6 +2824,10 @@ func (s *Session) restoreFileCommentsLocked(cj *CritJSON) {
 // observed the session yet.
 func (s *Session) loadCritJSONLocked() {
 	identity := s.critJSONPath()
+	if identity == "" {
+		// No review destination: don't read review.json from the cwd.
+		return
+	}
 
 	// Capture identity-on-entry. If ReviewFilePath / OutputDir were set
 	// BEFORE this call (the canonical resumed-session path in cli_serve),
@@ -2891,7 +3000,7 @@ func (s *Session) applyOrphanedCritFile(path string, cf CritJSONFile, byPath, by
 	fe := &FileEntry{
 		Path:     path,
 		Status:   "removed",
-		FileType: detectFileType(path),
+		FileType: detectFileType(s.languages, path),
 		Comments: comments,
 		Orphaned: true,
 	}
@@ -2994,6 +3103,7 @@ func (s *Session) GetFileSnapshot(path string) (map[string]any, bool) {
 		"path":      f.Path,
 		"status":    f.Status,
 		"file_type": f.FileType,
+		"lang":      s.languages.Lang(f.Path),
 		"content":   f.Content,
 		"file_hash": f.FileHash,
 	}, true
@@ -3038,7 +3148,8 @@ func (s *Session) GetFileSnapshotFromDisk(path string) (map[string]any, bool) {
 	return map[string]any{
 		"path":      path,
 		"status":    "modified",
-		"file_type": detectFileType(path),
+		"file_type": detectFileType(s.languages, path),
+		"lang":      s.languages.Lang(path),
 		"content":   string(data),
 		"file_hash": fileHash(data),
 	}, true
@@ -3172,37 +3283,61 @@ func (s *Session) GetFileDiffSnapshot(path string, ignoreWhitespace bool) (map[s
 	return map[string]any{"hunks": hunks, "previous_content": prevContent}, true
 }
 
+// repoName returns the name the page shows for the session's repository:
+// the base name of its root. Plan sessions live in crit's state folder, so
+// they get none.
+func repoName(mode, root string) string {
+	if mode == "plan" || root == "" {
+		return ""
+	}
+	name := filepath.Base(root)
+	if name == "." || name == string(filepath.Separator) {
+		return ""
+	}
+	return name
+}
+
 // SessionInfo returns metadata about the session for the API.
 type SessionInfo struct {
-	Mode             string            `json:"mode"` // "files" or "git"
-	VCSName          string            `json:"vcs_name,omitempty"`
-	Branch           string            `json:"branch"`
-	BaseRef          string            `json:"base_ref"`
-	BaseBranchName   string            `json:"base_branch_name,omitempty"`
-	ReviewRound      int               `json:"review_round"`
-	AvailableScopes  []string          `json:"available_scopes"`
-	Files            []SessionFileInfo `json:"files"`
-	ReviewComments   []Comment         `json:"review_comments"`
-	Cwd              string            `json:"cwd,omitempty"`
-	SessionKey       string            `json:"session_key,omitempty"`
-	Focus            Focus             `json:"focus"`
-	LastRangeFocus   *Focus            `json:"last_range_focus,omitempty"`
-	HiddenUnresolved int               `json:"hidden_unresolved"`
-	Story            *Story            `json:"story,omitempty"`
+	Mode            string            `json:"mode"` // "files" or "git"
+	VCSName         string            `json:"vcs_name,omitempty"`
+	Branch          string            `json:"branch"`
+	BaseRef         string            `json:"base_ref"`
+	BaseBranchName  string            `json:"base_branch_name,omitempty"`
+	ReviewRound     int               `json:"review_round"`
+	AvailableScopes []string          `json:"available_scopes"`
+	Files           []SessionFileInfo `json:"files"`
+	ReviewComments  []Comment         `json:"review_comments"`
+	Cwd             string            `json:"cwd,omitempty"`
+	// RepoName is the base name of the repository root. Outside a repository
+	// it is the folder of the first file (files mode) or the working
+	// directory (live and preview). The page shows it in the header and the
+	// tab title. Empty for plan sessions, whose root is crit's own folder.
+	RepoName         string `json:"repo_name,omitempty"`
+	SessionKey       string `json:"session_key,omitempty"`
+	Focus            Focus  `json:"focus"`
+	LastRangeFocus   *Focus `json:"last_range_focus,omitempty"`
+	HiddenUnresolved int    `json:"hidden_unresolved"`
+	Story            *Story `json:"story,omitempty"`
 }
 
 // SessionFileInfo is a summary of a file for the session API response.
 type SessionFileInfo struct {
-	Path         string `json:"path"`
-	OldPath      string `json:"old_path,omitempty"`
-	Status       string `json:"status"`
-	FileType     string `json:"file_type"`
+	Path     string `json:"path"`
+	OldPath  string `json:"old_path,omitempty"`
+	Status   string `json:"status"`
+	FileType string `json:"file_type"`
+	// Lang is the highlighting language a `languages` rule sets; empty
+	// leaves detection to the frontend.
+	Lang         string `json:"lang,omitempty"`
 	CommentCount int    `json:"comment_count"`
 	Additions    int    `json:"additions"`
 	Deletions    int    `json:"deletions"`
 	Lazy         bool   `json:"lazy,omitempty"`
 	Orphaned     bool   `json:"orphaned,omitempty"`
 	Generated    bool   `json:"generated,omitempty"`
+	// FileHash is the working-tree hash of a lazy (not yet loaded) file.
+	FileHash string `json:"file_hash,omitempty"`
 }
 
 // GetSessionInfo returns a snapshot of session metadata.
@@ -3235,6 +3370,7 @@ func (s *Session) GetSessionInfo() SessionInfo {
 		ReviewRound:    s.ReviewRound,
 		ReviewComments: reviewComments,
 		Cwd:            s.RepoRoot,
+		RepoName:       repoName(s.Mode, s.RepoRoot),
 		SessionKey:     s.SessionKey,
 		Focus:          s.Focus,
 		LastRangeFocus: s.LastRangeFocus,
@@ -3258,6 +3394,7 @@ func (s *Session) GetSessionInfo() SessionInfo {
 			OldPath:      f.OldPath,
 			Status:       f.Status,
 			FileType:     f.FileType,
+			Lang:         s.languages.Lang(f.Path),
 			CommentCount: visibleCount,
 			Lazy:         f.Lazy,
 			Orphaned:     f.Orphaned,
@@ -3267,6 +3404,7 @@ func (s *Session) GetSessionInfo() SessionInfo {
 			// Use pre-computed stats from git diff --numstat
 			fi.Additions = f.LazyAdditions
 			fi.Deletions = f.LazyDeletions
+			fi.FileHash = f.ListedHash
 		} else {
 			// Count additions/deletions from diff hunks
 			for _, h := range f.DiffHunks {

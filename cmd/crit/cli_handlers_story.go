@@ -18,6 +18,7 @@ import (
 	"github.com/tomasz-tomczyk/crit/internal/clicmd"
 	"github.com/tomasz-tomczyk/crit/internal/config"
 	"github.com/tomasz-tomczyk/crit/internal/daemon"
+	"github.com/tomasz-tomczyk/crit/internal/forge"
 	"github.com/tomasz-tomczyk/crit/internal/github"
 	"github.com/tomasz-tomczyk/crit/internal/prompt"
 	"github.com/tomasz-tomczyk/crit/internal/review"
@@ -109,11 +110,11 @@ Diff scope options:
       --mr <iid|url>         Generate for a GitLab merge request
       --range <base>..<head> Generate for a commit range
       --base-branch <branch> Override auto-detected base branch
-      --output, -o <dir>     Crit data root for reviews (default: ~/.crit)
+      --output, -o <dir>     Crit data root for reviews (default: crit state dir)
       --scope <mode>         PR diff scope: layer or full-stack
       --vcs <name>           VCS backend: git, sl, or jj
 
-Default generation uses global agent_cmd from ~/.crit.config.json. The agent
+Default generation uses agent_cmd from the global crit config. The agent
 must be able to read the generated prep file and print raw story JSON.`)
 }
 
@@ -182,6 +183,10 @@ func runStoryE(args []string) error {
 		return nil
 	}
 
+	args, err := forge.ResolveBareChangeFlags(args)
+	if err != nil {
+		return err
+	}
 	f, err := parseStoryFlags(args)
 	if err != nil {
 		return err
@@ -321,6 +326,10 @@ func buildStoryScope(scopeArgs []string) (session.StoryScope, error) {
 	if err != nil {
 		return session.StoryScope{}, clicmd.ExitError{Code: 1, Err: err}
 	}
+	// The session only feeds the snapshot below; setting its focus must not
+	// write active_diff_scope or a review.lock anywhere (#1263). CreateSession
+	// does no review I/O here because dsc.ReviewPath is empty.
+	sess.Ephemeral = true
 	server.ApplySessionOverrides(sess, dsc)
 	scope := sess.StoryScope(dsc.IgnorePatterns)
 	fillStoryPRContext(&scope)
@@ -572,9 +581,9 @@ func runStoryLLM(f storyFlags, critPath string, cj review.CritJSON) error {
 		return resumeStory(f)
 	}
 
-	agentCmd := config.LoadConfig(mustCWD()).AgentCmd
+	agentCmd := config.LoadProjectConfig(mustCWD()).AgentCmd
 	if strings.TrimSpace(agentCmd) == "" {
-		return clicmd.ExitError{Code: 1, Err: errors.New("no agent_cmd configured; set agent_cmd in ~/.crit.config.json, or use --story-file/--skip-llm/--guide")}
+		return clicmd.ExitError{Code: 1, Err: fmt.Errorf("no agent_cmd configured; set agent_cmd in %s, or use --story-file/--skip-llm/--guide", config.GlobalConfigPath())}
 	}
 
 	fmt.Fprintln(os.Stderr, "Generating story. This can take a minute, please wait...")
@@ -832,7 +841,7 @@ func postIngest(f storyFlags, st *session.Story) {
 		}
 		fmt.Fprintf(os.Stderr, "Updated the open review at %s\n", entry.BaseURL())
 		if !storyNoOpen(f, cwd) && !storyDaemonHasBrowser(entry) {
-			openBrowser(entry.BaseURL()+storyURLFragment, config.LoadConfig(cwd).OpenCmd)
+			openBrowser(entry.BaseURL()+storyURLFragment, config.LoadProjectConfig(cwd).OpenCmd)
 		}
 		return
 	}
@@ -859,7 +868,7 @@ func resumeStory(f storyFlags) error {
 		// Daemon already serving this scope: it loaded the story from disk on
 		// start (or already has it), so just surface the story view in a tab.
 		if !storyNoOpen(f, cwd) && !storyDaemonHasBrowser(entry) {
-			openBrowser(entry.BaseURL()+storyURLFragment, config.LoadConfig(cwd).OpenCmd)
+			openBrowser(entry.BaseURL()+storyURLFragment, config.LoadProjectConfig(cwd).OpenCmd)
 		}
 		fmt.Fprintf(os.Stderr, "Resumed the review at %s\n", entry.BaseURL())
 		return nil
@@ -880,7 +889,7 @@ func spawnStoryDaemonAndOpen(f storyFlags, key, cwd string) {
 	}
 	fmt.Fprintf(os.Stderr, "Started crit daemon at %s (session %s, PID %d)\n", entry.BaseURL(), key, entry.PID)
 	if !storyNoOpen(f, cwd) && !storyDaemonHasBrowser(entry) {
-		openBrowser(entry.BaseURL()+storyURLFragment, config.LoadConfig(cwd).OpenCmd)
+		openBrowser(entry.BaseURL()+storyURLFragment, config.LoadProjectConfig(cwd).OpenCmd)
 	}
 }
 
@@ -976,7 +985,7 @@ func storyNoOpen(f storyFlags, cwd string) bool {
 	if f.noOpen {
 		return true
 	}
-	return config.LoadConfig(cwd).NoOpen
+	return config.LoadProjectConfig(cwd).NoOpen
 }
 
 func printCoverage(c *session.StoryCoverage) {

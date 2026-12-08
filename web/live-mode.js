@@ -285,7 +285,8 @@
         '</div>' +
         '<div class="crit-live-iframe-pane-inner">' +
         '<div class="crit-live-iframe-frame" id="critLiveFrame">' +
-        // No `sandbox` attribute by design — see spec security section.
+        // Live mode: no `sandbox` attribute by design — the proxy port keeps
+        // the app off the API origin. Preview mode adds one after buildShell().
         '<iframe id="critLiveIframe" title="Live target" referrerpolicy="no-referrer"></iframe>' +
         '<div class="crit-live-iframe-resizer" id="critLiveResizer" role="separator" aria-orientation="vertical" aria-label="Resize live viewport" tabindex="0"></div>' +
         '</div>' +
@@ -342,15 +343,6 @@
     els.resizer = document.getElementById('critLiveResizer');
     els.commentsPanel = document.getElementById('commentsPanel');
     els.panelBody = document.getElementById('commentsPanelBody');
-
-    // --- Share (preview mode only) ---
-    // Preview sessions publish a self-contained HTML snapshot, so the shared
-    // Share flow (window.crit.share) applies. Design/live sessions
-    // (review_type 'live') proxy a running app — there's nothing
-    // self-contained to publish — so the button stays hidden.
-    if (state.isPreview) {
-      installShareController();
-    }
   }
 
   // Share modal clipboard icons come from the canonical crit-icons.js module
@@ -398,45 +390,36 @@
     return el;
   }
 
-  function installShareController() {
+  function installShareController(cfg) {
     var shareBtnEl = document.getElementById('shareBtn');
     if (!shareBtnEl) return;
     if (!(window.crit && window.crit.share && window.crit.share.create)) return;
 
-    // Read share config from /api/config (the same endpoint code-review uses).
-    // Build + reveal the controller once config resolves. Until then the
-    // button stays hidden (its index.html default), so there's no flash.
-    fetch('/api/config')
-      .then(function (r) { return r.ok ? r.json() : {}; })
-      .then(function (cfg) {
-        cfg = cfg || {};
-        shareCtl = window.crit.share.create({
-          reviewType: 'preview',
-          canShare: true,
-          shareBtnEl: shareBtnEl,
-          shareURL: cfg.share_url || '',
-          shareTargets: Array.isArray(cfg.share_targets) ? cfg.share_targets : [],
-          shareBaseURL: cfg.share_base_url || '',
-          hostedURL: cfg.hosted_url || '',
-          deleteToken: cfg.delete_token || '',
-          hostedToken: cfg.hosted_token || '',
-          needsShareConsent: cfg.needs_consent || false,
-          authUserName: cfg.auth_user_name || '',
-          proxyAuth: !!cfg.proxy_auth,
-          sharedOrg: cfg.share_org
-            ? { slug: cfg.share_org, name: cfg.share_org_name || cfg.share_org }
-            : null,
-          sharedVisibility: cfg.share_org ? (cfg.share_visibility || '') : '',
-          onCommentsRefreshed: function () { refreshPanel(); return Promise.resolve(); },
-          toast: { show: shareToastShow, dismiss: shareToastDismiss },
-          escapeHtml: (shared && shared.escapeHTML) ? shared.escapeHTML : function (s) { return s == null ? '' : String(s); },
-          getSetting: (shared && shared.getSetting) ? shared.getSetting : function (_k, fb) { return fb; },
-          setSetting: (shared && shared.setSetting) ? shared.setSetting : function () {},
-          icons: { clipboard: SHARE_ICON_CLIPBOARD, check: SHARE_ICON_CHECK },
-        });
-        shareCtl.reveal();
-      })
-      .catch(function () { /* share is optional; leave button hidden */ });
+    shareCtl = window.crit.share.create({
+      reviewType: 'preview',
+      canShare: true,
+      shareBtnEl: shareBtnEl,
+      shareURL: cfg.share_url || '',
+      shareTargets: Array.isArray(cfg.share_targets) ? cfg.share_targets : [],
+      shareBaseURL: cfg.share_base_url || '',
+      hostedURL: cfg.hosted_url || '',
+      deleteToken: cfg.delete_token || '',
+      hostedToken: cfg.hosted_token || '',
+      needsShareConsent: cfg.needs_consent || false,
+      authUserName: cfg.auth_user_name || '',
+      proxyAuth: !!cfg.proxy_auth,
+      sharedOrg: cfg.share_org
+        ? { slug: cfg.share_org, name: cfg.share_org_name || cfg.share_org }
+        : null,
+      sharedVisibility: cfg.share_org ? (cfg.share_visibility || '') : '',
+      onCommentsRefreshed: function () { refreshPanel(); return Promise.resolve(); },
+      toast: { show: shareToastShow, dismiss: shareToastDismiss },
+      escapeHtml: (shared && shared.escapeHTML) ? shared.escapeHTML : function (s) { return s == null ? '' : String(s); },
+      getSetting: (shared && shared.getSetting) ? shared.getSetting : function (_k, fb) { return fb; },
+      setSetting: (shared && shared.setSetting) ? shared.setSetting : function () {},
+      icons: { clipboard: SHARE_ICON_CLIPBOARD, check: SHARE_ICON_CHECK },
+    });
+    shareCtl.reveal();
   }
 
   async function boot() {
@@ -447,13 +430,16 @@
     }
     state.isPreview = state.session.review_type === 'preview';
 
+    var titleLabel;
     if (state.isPreview) {
-      var firstFile = (state.session.files && state.session.files.length)
+      titleLabel = (state.session.files && state.session.files.length)
         ? state.session.files[0].path : 'preview';
-      setDocumentTitle('Crit — ' + firstFile);
     } else {
-      setDocumentTitle('Crit — ' + (state.session.origin || 'live'));
+      titleLabel = state.session.origin || 'live';
     }
+    setDocumentTitle(window.crit.formatReviewTitle
+      ? window.crit.formatReviewTitle({ repoName: state.session.repo_name, label: titleLabel })
+      : 'Crit — ' + titleLabel);
 
     // Extract initial route from the origin URL path (e.g.
     // "http://localhost:3333/live.html" → "/live.html") so the iframe
@@ -469,16 +455,38 @@
 
     // Capture proxyOrigin once for the message handler. The agent
     // posts from the proxy origin; the chrome lives on the API origin and
-    // accepts only that source+origin pair.
-    // Preview mode: same-origin (agent served from /preview-content/).
+    // accepts only that source+origin pair. agentTargetOrigin is where the
+    // chrome posts to.
+    // Preview mode: /preview-content is sandboxed (CSP `sandbox` without
+    // allow-same-origin, see preview_handlers.go), so its messages arrive
+    // with origin "null" and postMessage cannot target it by origin. The
+    // guard still pins ev.source to the iframe's window. Posting with '*'
+    // exposes nothing new: the previewed page's own scripts share that
+    // window with the agent and see every message anyway.
     var s = state.session || {};
     var proxyHost = window.location.hostname || 'localhost';
     if (state.isPreview) {
-      state.proxyOrigin = window.location.origin;
+      state.proxyOrigin = 'null';
+      state.agentTargetOrigin = '*';
     } else {
       state.proxyOrigin = 'http://' + proxyHost + ':' + (s.proxy_port || 0);
+      state.agentTargetOrigin = state.proxyOrigin;
     }
     buildShell();
+    // Pairs with the CSP header on /preview-content. The attribute also
+    // covers whatever the frame navigates to (a same-origin URL without the
+    // header, such as /files/), which the header alone cannot.
+    if (state.isPreview && els && els.iframe) {
+      els.iframe.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups');
+    }
+    state.promptChecks = shared.setupPromptChecks({}, function (cfg) {
+      shared.applyProjectPromptTrustUI(cfg, document.getElementById('finishBtn'));
+    });
+    state.promptChecks.refresh().then(function (cfg) {
+      state.config = cfg;
+      // Only preview sessions can share a self-contained snapshot.
+      if (state.isPreview) installShareController(cfg);
+    }).catch(function () { /* Config can be refreshed on Finish. */ });
     // Cache the iframeWindow once buildShell has inserted it.
     state.iframeWindow = els.iframe ? els.iframe.contentWindow : null;
 
@@ -498,11 +506,18 @@
     { key: 'fit',     label: 'Fit',     w: 0,    h: 0 },
   ];
 
+  // A previewed Excalidraw scene is a canvas page: it fills the pane (Fit)
+  // and leaves the saved viewport of other previews alone.
+  function isCanvasPreview() {
+    var files = state.isPreview && state.session && state.session.files;
+    return !!(files && files.length && /\.excalidraw(\.json)?$/i.test(files[0].path));
+  }
+
   function applyViewport(vp, opts) {
     state.viewport = { w: vp.w, h: vp.h, key: vp.key };
     // Persist viewport key in crit-settings cookie. Skip 'custom'
     // (drag-resize) so the next session restarts at the nearest preset.
-    if (vp.key && vp.key !== 'custom' && shared && shared.setSetting) {
+    if (vp.key && vp.key !== 'custom' && !isCanvasPreview() && shared && shared.setSetting) {
       try { shared.setSetting('live_viewport', vp.key); } catch (_) { /* noop */ }
     }
     var paneRect = els.pane.getBoundingClientRect();
@@ -557,7 +572,8 @@
       if (vp) applyViewport(vp);
     });
     // Hydrate persisted viewport (desktop default).
-    var savedKey = (shared && shared.getSetting) ? shared.getSetting('live_viewport', 'desktop') : 'desktop';
+    var savedKey = isCanvasPreview() ? 'fit'
+      : (shared && shared.getSetting) ? shared.getSetting('live_viewport', 'desktop') : 'desktop';
     var initial = VIEWPORTS.find(function (v) { return v.key === savedKey; })
       || VIEWPORTS.find(function (v) { return v.key === 'desktop'; });
     applyViewport(initial);
@@ -1039,6 +1055,7 @@
     // this wrapper supplies the live-mode dedup flag and uiState wiring.
     return await shared.runFinishReview({
       dedup: finishInFlight,
+      checkConsent: function () { return state.promptChecks.confirmTrust(); },
       onApproved: function () { setUIState('waiting'); },
       onWaiting: function () { setUIState('waiting'); },
       onError: function (err) {
@@ -1818,11 +1835,12 @@
         var pending = 2;
         function done() { pending--; if (pending === 0) renderAllPanes(); }
         try {
-          fetch('/api/config').then(function (r) { return r.ok ? r.json() : {}; }).then(function (c) {
-            state.config = c || {};
+          // A failed fetch keeps what we already have rather than blanking it.
+          fetch('/api/config').then(function (r) { return r.ok ? r.json() : null; }).then(function (c) {
+            if (c) state.config = c;
           }).catch(function () {}).finally(done);
-          fetch('/api/session').then(function (r) { return r.ok ? r.json() : {}; }).then(function (s) {
-            state.session = s || {};
+          fetch('/api/session').then(function (r) { return r.ok ? r.json() : null; }).then(function (s) {
+            if (s) state.session = s;
           }).catch(function () {}).finally(done);
         } catch (_) {
           // best-effort
@@ -2458,7 +2476,7 @@
       post: function (m) {
         var iw = state.iframeWindow;
         if (!iw) { _sender.requeue(m); return; }
-        try { iw.postMessage(m, state.proxyOrigin); } catch (_) { /* noop */ }
+        try { iw.postMessage(m, state.agentTargetOrigin); } catch (_) { /* noop */ }
       },
     });
 
@@ -2631,8 +2649,13 @@
           return;
         }
       } catch (_) { /* fall through to src reset */ }
+      // Preview frames are sandboxed (opaque origin), so reload() above
+      // always throws there. iframe.src is the first page crit loaded, not
+      // where the reviewer is; reload the route the agent last reported.
       try {
-        var url = els.iframe.src || proxyURL(state.currentRoute || '/');
+        var url = state.isPreview
+          ? proxyURL(state.currentRoute || '/')
+          : (els.iframe.src || proxyURL(state.currentRoute || '/'));
         var sep = url.indexOf('?') >= 0 ? '&' : '?';
         loadIframe(url + sep + '_critRoundReload=' + Date.now());
       } catch (_) { /* noop */ }

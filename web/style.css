@@ -128,6 +128,24 @@ html[data-ui-scale]:not([data-ui-scale="100"]) .header > .header-right {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Repo name (#1251, muted) and branch name. Grid tracks of
+   minmax(4ch, max-content) give the names a small minimum width, so the header
+   shrinks them with an ellipsis instead of overflowing, and a tight header
+   splits the room evenly between them. The icon and copy button keep
+   their size. */
+.header-context-names {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(4ch, max-content);
+  column-gap: 6px;
+  min-width: 0;
+}
+.header-chip.header-context .header-repo-name {
+  color: var(--crit-fg-muted);
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .branch-icon {
   display: flex;
   align-items: center;
@@ -359,6 +377,12 @@ html[data-ui-scale]:not([data-ui-scale="100"]) .header > .header-right {
   gap: 10px;
 }
 html[data-ui-scale]:not([data-ui-scale="100"]) .header-right { margin-left: auto; }
+/* Above the mobile breakpoint the left side (repo and branch names) gives
+   up width first, so the viewed count doesn't wrap. On mobile the chip is
+   hidden and the right side must still shrink to fit the screen. */
+@media (min-width: 769px) {
+  .header-right { flex-shrink: 0; }
+}
 
 .viewed-count {
   font-size: 12px;
@@ -1144,6 +1168,25 @@ body.dragging { user-select: none; cursor: grabbing; }
   overflow-wrap: break-word;
 }
 
+/* Hebrew/Arabic (RTL) and mixed-script text: let the browser pick direction
+   per block from its first strong character. English-only blocks stay LTR. */
+.line-content,
+.comment-body,
+.reply-body,
+.comment-textarea,
+.comment-form textarea,
+.reply-input,
+.reply-textarea {
+  unicode-bidi: plaintext;
+  text-align: start;
+}
+.line-content pre,
+.line-content code {
+  unicode-bidi: normal;
+  text-align: left;
+  direction: ltr;
+}
+
 /* ===== Markdown Styles ===== */
 /* Heading/paragraph top spacing lives on the .line-block row (see the
    .line-block:has(...) rules below), NOT as margin-top on the heading itself.
@@ -1336,6 +1379,17 @@ body.dragging { user-select: none; cursor: grabbing; }
   max-width: 100%;
   height: auto;
 }
+/* Mermaid lays an HTML label out on one line and wraps it only when it
+   measures exactly its wrapping width, which fractional display scaling
+   misses: the label is then cut off at the box edge (#1203). Wrapping always
+   gives the layout Mermaid picks at 100% scaling. `normal` rather than
+   Mermaid's `break-spaces` keeps unwrapped labels the size they were before.
+   The selector also matches Mermaid's scratch copy, so the box is sized for
+   the wrapped label. */
+svg[id^="crit-mermaid-"] foreignObject > div {
+  display: table !important;
+  white-space: normal !important;
+}
 .crit-render-source {
   text-align: left;
 }
@@ -1349,7 +1403,7 @@ body.dragging { user-select: none; cursor: grabbing; }
   border-radius: 6px;
 }
 /* Diagram parts the renderer maps to source lines take a click to comment. */
-.crit-render[data-crit-anchorable] .crit-render-output :is(g.node, g.cluster, .edgeLabel, .actor, .messageText, .statediagram-state, .classGroup) {
+.crit-render[data-crit-anchorable] .crit-render-output :is(g.node, g.cluster, .edgeLabel, .actor, .messageText, .statediagram-state, .classGroup, [data-excalidraw-index]) {
   cursor: pointer;
 }
 
@@ -1468,6 +1522,67 @@ body.dragging { user-select: none; cursor: grabbing; }
   margin: 4px 0;
 }
 
+/* Remote images: click-to-load placeholder (crit-remote-images.js), then a
+   sandboxed frame sized to the image once it reports its dimensions. */
+.crit-remote-image {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.crit-remote-image-load {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px dashed var(--crit-border-strong);
+  border-radius: 6px;
+  background: var(--crit-bg-elevated);
+  color: var(--crit-fg-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.crit-remote-image-load:hover {
+  border-color: var(--crit-brand);
+  color: var(--crit-fg-primary);
+}
+.crit-remote-image:focus-visible,
+.crit-remote-image-load:focus-visible {
+  outline: 2px solid var(--crit-brand);
+  outline-offset: 1px;
+}
+.crit-remote-image-load svg { flex: none; }
+.crit-remote-image-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.crit-remote-image-host {
+  flex: none;
+  color: var(--crit-fg-muted);
+}
+.crit-remote-image-frame {
+  display: block;
+  max-width: 100%;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+}
+.crit-remote-image.is-loading .crit-remote-image-frame {
+  border-radius: 6px;
+  background: var(--crit-bg-elevated);
+}
+.crit-remote-image-error {
+  color: var(--crit-fg-muted);
+  font-size: 12px;
+}
+@media (pointer: coarse) {
+  .crit-remote-image-load { min-height: 44px; }
+}
+
 /* === Native rendered tables === */
 .native-table-wrapper {
   width: 100%;
@@ -1504,7 +1619,7 @@ body.dragging { user-select: none; cursor: grabbing; }
   overflow-wrap: break-word;
 }
 .native-table th.line-content {
-  text-align: left;
+  text-align: start;
   font-weight: 600;
   padding: 10px 14px;
   color: var(--crit-editor-fg-secondary);
@@ -1562,9 +1677,10 @@ body.dragging { user-select: none; cursor: grabbing; }
 .line-content blockquote {
   margin: 6px 0;
   padding: 8px 16px;
-  border-left: 3px solid var(--crit-blockquote-border);
+  border-inline-start: 3px solid var(--crit-blockquote-border);
   background: var(--crit-blockquote-bg);
-  border-radius: 0 6px 6px 0;
+  border-start-end-radius: 6px;
+  border-end-end-radius: 6px;
   color: var(--crit-editor-fg-secondary);
 }
 
@@ -1572,9 +1688,49 @@ body.dragging { user-select: none; cursor: grabbing; }
   margin: 2px 0;
 }
 
+/* One quote is split into a line block per paragraph or bare ">" line, so
+   join adjacent quote blocks back into one continuous quote. A removed quote
+   followed by the added quote that replaces it (unified diff) stays apart. */
+.line-block:has(> .line-content > blockquote):not(.diff-removed:has(+ .diff-added)):has(+ .line-block > .line-content > blockquote) > .line-content > blockquote {
+  margin-bottom: 0;
+  border-end-end-radius: 0;
+}
+.line-block:has(> .line-content > blockquote) + .line-block:not(.diff-removed + .diff-added) > .line-content > blockquote {
+  margin-top: 0;
+  border-start-end-radius: 0;
+}
+/* Split diff: each block sits in its own grid cell, so join a quote to the
+   one in the next row of the same column (two cells later). */
+.diff-view-cell:has(> .line-block:last-child > .line-content > blockquote):has(+ * + .diff-view-cell > .line-block:first-child > .line-content > blockquote) > .line-block:last-child > .line-content > blockquote {
+  margin-bottom: 0;
+  border-end-end-radius: 0;
+}
+.diff-view-cell:has(> .line-block:last-child > .line-content > blockquote) + * + .diff-view-cell > .line-block:first-child > .line-content > blockquote {
+  margin-top: 0;
+  border-start-end-radius: 0;
+}
+/* The other side of a row can be taller; stretch a quote that joins the next
+   row down to the row's bottom so the join holds. */
+.diff-view-cell:has(> .line-block:last-child > .line-content > blockquote):has(+ * + .diff-view-cell > .line-block:first-child > .line-content > blockquote) {
+  display: flex;
+  flex-direction: column;
+}
+.diff-view-cell:has(+ * + .diff-view-cell > .line-block:first-child > .line-content > blockquote) > .line-block:last-child:has(> .line-content > blockquote) {
+  flex: 1;
+}
+/* A bare ">" line's empty quote is shorter than its row; fill the row so no
+   gap opens between it and its neighbours. */
+.line-block > .line-content:has(> blockquote) {
+  display: flex;
+  flex-direction: column;
+}
+.line-block > .line-content > blockquote {
+  flex: 1;
+}
+
 .line-content ul,
 .line-content ol {
-  padding-left: 24px;
+  padding-inline-start: 24px;
   margin: 0;
 }
 
@@ -1595,7 +1751,7 @@ body.dragging { user-select: none; cursor: grabbing; }
    their own bullet/marker. */
 .line-content ul.crit-list-wrapper,
 .line-content ol.crit-list-wrapper {
-  padding-left: 24px;
+  padding-inline-start: 24px;
   margin: 0;
 }
 .line-content li.crit-list-wrapper {
@@ -1613,7 +1769,7 @@ body.dragging { user-select: none; cursor: grabbing; }
 }
 
 .line-content th {
-  text-align: left;
+  text-align: start;
   font-weight: 600;
   padding: 10px 14px;
   border-bottom: 2px solid var(--crit-border);
@@ -1639,8 +1795,8 @@ body.dragging { user-select: none; cursor: grabbing; }
 /* Task lists */
 .line-content .task-list-item {
   list-style: none;
-  margin-left: -24px;
-  padding-left: 4px;
+  margin-inline-start: -24px;
+  padding-inline-start: 4px;
 }
 
 .line-content .task-list-item input[type="checkbox"] {
@@ -1757,6 +1913,10 @@ body.dragging { user-select: none; cursor: grabbing; }
   color: var(--crit-brand);
   font-family: var(--crit-font-mono);
 }
+/* A quoted comment's label links to its quote in a rendered document (app.js). */
+.comment-line-ref[role="link"] { cursor: pointer; }
+.comment-line-ref[role="link"]:hover { text-decoration: underline; }
+.comment-line-ref[role="link"]:focus-visible { outline: 2px solid var(--crit-brand); outline-offset: 2px; }
 
 .comment-actions {
   display: flex;
@@ -1779,6 +1939,8 @@ body.dragging { user-select: none; cursor: grabbing; }
 .comment-actions button:hover svg { opacity: 1; }
 .comment-actions button:hover { color: var(--crit-editor-fg); }
 .comment-actions .delete-btn:hover { color: var(--crit-red); }
+.comment-actions .comment-link-btn.comment-link-copied { color: var(--crit-green); }
+.comment-actions .comment-link-btn.comment-link-copied svg { opacity: 1; }
 .comment-actions .resolve-btn {
   gap: 3px;
   font-size: 11px;
@@ -1807,6 +1969,8 @@ tspan.quote-highlight {
   text-decoration-color: var(--crit-quote-highlight-border);
   text-decoration-thickness: 1.5px;
 }
+/* A saved comment's highlight links to the comment (app.js). */
+mark.quote-highlight:not([data-comment-id^="draft-"]) { cursor: pointer; }
 .comment-body {
   padding: 10px 14px;
   color: var(--crit-editor-fg);
@@ -1888,7 +2052,7 @@ tspan.quote-highlight {
   flex: 1;
   min-width: 0;
 }
-.comment-body ul, .comment-body ol { margin: 0.3em 0; padding-left: 1.5em; }
+.comment-body ul, .comment-body ol { margin: 0.3em 0; padding-inline-start: 1.5em; }
 .comment-body a {
   color: var(--crit-brand);
   text-decoration: none;
@@ -1902,7 +2066,7 @@ tspan.quote-highlight {
 .comment-body blockquote {
   margin: 6px 0;
   padding: 8px 16px;
-  border-left: 3px solid var(--crit-blockquote-border);
+  border-inline-start: 3px solid var(--crit-blockquote-border);
   background: var(--crit-blockquote-bg);
   border-radius: 0 6px 6px 0;
   color: var(--crit-editor-fg-secondary);
@@ -1935,7 +2099,7 @@ tspan.quote-highlight {
 .reply-body td {
   border: 1px solid var(--crit-border);
   padding: 4px 10px;
-  text-align: left;
+  text-align: start;
 }
 
 .comment-body th,
@@ -2013,14 +2177,14 @@ tspan.quote-highlight {
 }
 
 .reply-body ul, .reply-body ol {
-  padding-left: 1.5em;
+  padding-inline-start: 1.5em;
   margin: 0.3em 0;
 }
 
 .reply-body blockquote {
   margin: 6px 0;
   padding: 8px 16px;
-  border-left: 3px solid var(--crit-blockquote-border);
+  border-inline-start: 3px solid var(--crit-blockquote-border);
   background: var(--crit-blockquote-bg);
   border-radius: 0 6px 6px 0;
   color: var(--crit-editor-fg-secondary);
@@ -2295,15 +2459,15 @@ textarea.drag-active {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.template-chip-delete {
-  display: inline;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--crit-editor-fg-muted);
+.template-chip-emoji { flex-shrink: 0; }
+.template-chip-edit {
+  display: inline-flex;
   flex-shrink: 0;
-  line-height: 1;
+  color: var(--crit-editor-fg-muted);
 }
-.template-chip-delete:hover { color: var(--crit-red); }
+.template-chip-edit:hover { color: var(--crit-brand); }
+/* Pinned templates lead the bar and keep a soft brand border. */
+.template-chip--pinned { border-color: color-mix(in srgb, var(--crit-brand) 35%, var(--crit-border)); }
 
 .template-chip:hover {
   border-color: var(--crit-brand);
@@ -2401,57 +2565,29 @@ textarea.drag-active {
   100% { background-color: transparent; box-shadow: 0 0 0 2px transparent; }
 }
 
-/* ===== Save Template Dialog ===== */
-.save-template-overlay {
-  display: none;
-  position: fixed;
-  inset: 0;
-  background: var(--crit-overlay-bg);
-  z-index: 500;
-  align-items: center;
-  justify-content: center;
+/* New comment form: a soft accent ring that fades out, so the form is easy
+   to spot without the louder comment-ref jump flash. */
+.comment-form-flash {
+  animation: comment-form-flash 1.4s var(--crit-ease);
 }
-.save-template-overlay.active { display: flex; }
+@keyframes comment-form-flash {
+  0%, 20% {
+    background-color: color-mix(in srgb, var(--crit-brand) 12%, var(--crit-editor-comment-bg));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--crit-brand) 55%, transparent);
+  }
+  100% { box-shadow: 0 0 0 2px var(--crit-brand-subtle); }
+}
 
-.save-template-dialog {
-  background: var(--crit-bg-card);
+/* Template shortcut buttons (template editor and rows), kbd like Settings > Shortcuts. */
+.template-shortcut kbd {
+  padding: 0 5px;
+  font-family: var(--crit-font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--crit-fg-secondary);
+  background: var(--crit-bg-elevated);
   border: 1px solid var(--crit-border);
-  border-radius: 12px;
-  padding: 24px;
-  max-width: 480px;
-  width: calc(90vw / var(--crit-ui-scale));
-  box-shadow: var(--crit-shadow);
-}
-.save-template-dialog h3 {
-  margin: 0 0 8px;
-  font-size: 16px;
-  color: var(--crit-editor-fg);
-}
-.save-template-dialog p {
-  margin: 0 0 12px;
-  font-size: 13px;
-  color: var(--crit-editor-fg-secondary);
-}
-.save-template-input {
-  width: 100%;
-  padding: 8px 10px;
-  font-family: var(--crit-font-body);
-  font-size: 13px;
-  border: 1px solid var(--crit-border);
-  border-radius: 6px;
-  background: var(--crit-editor-bg);
-  color: var(--crit-editor-fg);
-  resize: vertical;
-}
-.save-template-input:focus {
-  outline: none;
-  border-color: var(--crit-brand);
-}
-.save-template-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 12px;
+  border-radius: var(--crit-r-sm);
 }
 
 
@@ -2500,6 +2636,22 @@ textarea.drag-active {
   color: var(--crit-finish-body-fg);
 }
 
+.prompt-problems:not([hidden]) {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 24px;
+  background: var(--crit-bg-card);
+  border-bottom: 1px solid var(--crit-border);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.prompt-problems ul {
+  margin-inline-start: 20px;
+  white-space: pre-line;
+}
+
 /* ===== Waiting Overlay ===== */
 .waiting-overlay {
   display: none;
@@ -2525,6 +2677,20 @@ textarea.drag-active {
 }
 .waiting-dialog h3 { font-size: 20px; color: var(--crit-green); margin-bottom: 12px; }
 .waiting-dialog p { font-size: 14px; color: var(--crit-editor-fg-secondary); margin-bottom: 8px; }
+
+.finish-error-dialog {
+  margin: auto;
+  padding: 24px;
+  color: var(--crit-editor-fg);
+  overflow: auto;
+}
+.finish-error-dialog::backdrop { background: var(--crit-overlay-bg); }
+.finish-error-dialog h3 { color: var(--crit-editor-fg); }
+.finish-error-dialog p {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.finish-error-dialog form { margin-top: 16px; }
 
 /* -- Header section -- */
 .waiting-header {
@@ -3028,6 +3194,59 @@ textarea.drag-active {
   font-weight: 500;
   color: var(--crit-editor-fg);
 }
+/* A short explanation under a row's label. */
+.settings-display-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--crit-editor-fg-muted);
+}
+.settings-display-hint kbd {
+  padding: 0 5px;
+  font-family: var(--crit-font-mono);
+  font-size: 11px;
+  border: 1px solid var(--crit-border);
+  border-radius: 4px;
+}
+.settings-display-controls {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 12px;
+}
+/* Advanced: folded settings, indented under their section. */
+.settings-advanced[hidden] { display: none; }
+.settings-advanced-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--crit-editor-fg);
+  list-style: none;
+  cursor: pointer;
+}
+.settings-advanced-summary::-webkit-details-marker { display: none; }
+.settings-advanced-summary::after {
+  content: '';
+  width: 0;
+  height: 0;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid var(--crit-editor-fg-muted);
+  transition: transform 0.15s var(--crit-ease);
+}
+.settings-advanced[open] > .settings-advanced-summary::after { transform: rotate(90deg); }
+.settings-advanced-summary:focus-visible {
+  outline: 2px solid var(--crit-brand);
+  outline-offset: 2px;
+}
+.settings-advanced-body {
+  padding-left: 16px;
+  border-left: 2px solid var(--crit-border);
+}
 /* Secondary label for a row that qualifies the row above it (custom code font). */
 .settings-display-label--sub {
   font-size: 13px;
@@ -3075,6 +3294,207 @@ textarea.drag-active {
 .settings-text-input.is-invalid {
   border-color: var(--crit-red);
 }
+
+/* Comment templates tab: one summary row per template, unfolded in place to edit it. */
+.settings-templates {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.settings-template-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--crit-border);
+  border-radius: 6px;
+}
+.settings-template-handle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 28px;
+  padding: 0;
+  color: var(--crit-editor-fg-muted);
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  cursor: grab;
+}
+.settings-template-handle:hover { color: var(--crit-editor-fg); }
+/* While a template editor is open: reordering would drop its edits. */
+.settings-template-handle.is-disabled { cursor: not-allowed; opacity: 0.4; }
+.settings-template-handle.is-disabled:hover { color: var(--crit-editor-fg-muted); }
+.settings-template-handle:focus-visible {
+  outline: 2px solid var(--crit-brand);
+  outline-offset: 1px;
+}
+.settings-template-row.is-dragging { opacity: 0.5; }
+.settings-template-row.is-drop-before { box-shadow: 0 -2px 0 var(--crit-brand); }
+.settings-template-row.is-drop-after { box-shadow: 0 2px 0 var(--crit-brand); }
+.settings-template-emoji {
+  flex: 0 0 22px;
+  font-size: 16px;
+  text-align: center;
+}
+.settings-template-label {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+.settings-template-name,
+.settings-template-body {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-template-name { font-size: 13px; color: var(--crit-editor-fg); }
+.settings-template-body { font-size: 12px; color: var(--crit-editor-fg-muted); }
+/* Settings > Shortcuts: a comment template's emoji before its action. */
+.shortcut-template-emoji { margin-right: 6px; }
+.settings-template-action {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--crit-editor-fg-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.settings-template-action:hover {
+  color: var(--crit-brand);
+  border-color: var(--crit-border);
+}
+.settings-template-action:focus-visible {
+  outline: 2px solid var(--crit-brand);
+  outline-offset: 1px;
+}
+.settings-template-new {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 4px 0;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--crit-brand);
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+.settings-template-new:hover { text-decoration: underline; }
+.settings-template-new[hidden] { display: none; }
+.settings-templates-intro {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--crit-editor-fg-secondary);
+}
+/* A template unfolded into its editor. */
+.settings-template-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--crit-brand);
+  border-radius: 8px;
+}
+.settings-template-editor-head {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--crit-editor-fg);
+}
+.settings-template-identity {
+  display: flex;
+  gap: 12px;
+}
+.settings-template-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--crit-editor-fg);
+}
+.settings-template-field-name { font-weight: 500; }
+.settings-template-field--emoji { flex: 0 0 72px; min-width: 0; }
+.settings-template-field--name { flex: 1 1 auto; min-width: 0; }
+.settings-template-emoji-input,
+.settings-template-name-input { width: 100%; box-sizing: border-box; }
+.settings-template-emoji-input,
+.settings-template-name-input,
+.settings-template-text-input {
+  padding: 6px 10px;
+  font: inherit;
+  color: var(--crit-editor-fg);
+  background: var(--crit-editor-bg);
+  border: 1px solid var(--crit-border);
+  border-radius: 6px;
+}
+.settings-template-emoji-input { text-align: center; }
+.settings-template-text-input { resize: vertical; }
+.settings-template-emoji-input:focus,
+.settings-template-name-input:focus,
+.settings-template-text-input:focus {
+  outline: none;
+  border-color: var(--crit-brand);
+}
+.settings-template-note {
+  margin: -4px 0 0;
+  font-size: 12px;
+  color: var(--crit-editor-fg-muted);
+}
+.settings-template-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  font-size: 13px;
+  color: var(--crit-editor-fg);
+  border-top: 1px solid var(--crit-border);
+}
+.settings-template-line[hidden] { display: none; }
+.settings-template-line.is-disabled { color: var(--crit-editor-fg-muted); cursor: help; }
+.settings-template-line.is-disabled .comments-panel-switch { cursor: not-allowed; opacity: 0.5; }
+.settings-template-line-name { font-weight: 500; }
+.settings-template-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+}
+.settings-template-actions-end {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+/* Delete, confirmed in place. */
+.settings-template-delete-zone {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--crit-editor-fg);
+}
+.settings-template-delete {
+  padding: 4px 0;
+  font: inherit;
+  font-size: 13px;
+  color: var(--crit-red);
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+.settings-template-delete:hover { text-decoration: underline; }
 
 /* Toggle switch (used in settings panel for hide-resolved). */
 .comments-panel-switch {
@@ -3175,6 +3595,23 @@ body.hide-resolved .comment-block:not(.panel-comment-block):not(.comment-reveale
 /* Width pill: 3 equal-width text buttons */
 .settings-pill--width .settings-pill-indicator { width: 33.333%; }
 .settings-pill--width .settings-pill-btn { padding: 6px 0; width: 72px; text-align: center; }
+
+/* Toolbar Comment button pill: 3 equal-width text buttons */
+.settings-pill--toolbar-style .settings-pill-indicator { width: 33.333%; }
+.settings-pill--toolbar-style .settings-pill-btn { padding: 6px 0; width: 88px; text-align: center; white-space: nowrap; }
+
+/* Template toolbar button pill (template editor): Icon, Text, Both */
+.template-display {
+  display: inline-grid;
+  grid-template-columns: repeat(3, 1fr);
+  flex: 0 0 auto;
+}
+.template-display .settings-pill-indicator { width: 33.333%; }
+.template-display .settings-pill-btn { padding: 4px 10px; font-size: 12px; white-space: nowrap; }
+.template-display .settings-pill-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
 
 /* Config cards */
 .config-cards {
@@ -4880,8 +5317,85 @@ html[data-theme="light"] .toggle-btn.active {
   padding: 0 10px;
 }
 .scope-toggle .toggle-btn:disabled { opacity: 0.4; cursor: default; }
+/* A pinned commit overrides the scope. The toggle recedes (no track fill,
+   dashed hairline, dimmer labels) and a chip on its left names the pin. The
+   scope that comes back on unpin keeps a ghost outline. */
 .scope-toggle.commit-pinned {
-  border-color: var(--crit-orange);
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--crit-border-strong);
+}
+.scope-toggle.commit-pinned .toggle-btn:not(:disabled) {
+  color: var(--crit-scope-idle-fg);
+}
+.scope-toggle.commit-pinned .toggle-btn.remembered {
+  box-shadow: inset 0 0 0 1px var(--crit-scope-ghost);
+}
+.scope-toggle.commit-pinned .toggle-btn:not(:disabled):hover,
+.scope-toggle.commit-pinned .toggle-btn:not(:disabled):focus-visible {
+  color: var(--crit-editor-fg);
+  background: color-mix(in srgb, var(--crit-editor-fg) 5%, transparent);
+}
+.scope-toggle.commit-pinned .toggle-btn:disabled { opacity: 0.3; }
+.scope-pin {
+  display: inline-flex;
+  align-items: center;
+  padding-right: 5px;
+  margin-right: 3px;
+  border-right: 1px solid var(--crit-border-strong);
+}
+.scope-pin[hidden] { display: none; }
+.scope-pin-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 4px 0 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--crit-editor-fg);
+  background: var(--crit-pin-chip-bg);
+  border-radius: 6px 0 0 6px;
+  box-shadow: inset 0 0 0 1px var(--crit-pin-chip-border);
+}
+.scope-pin-icon { color: var(--crit-brand); flex-shrink: 0; }
+.scope-pin-kind { color: var(--crit-editor-fg-muted); font-weight: 500; }
+.scope-pin-ref {
+  font-family: var(--crit-font-mono);
+  font-size: 11.5px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.scope-pin-note {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.scope-pin-clear {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 26px;
+  border: 0;
+  border-radius: 0 6px 6px 0;
+  background: var(--crit-pin-chip-bg);
+  box-shadow: inset 0 0 0 1px var(--crit-pin-chip-border);
+  color: var(--crit-editor-fg-muted);
+  cursor: pointer;
+}
+.scope-pin-clear:hover {
+  background: var(--crit-pin-chip-hover);
+  color: var(--crit-editor-fg);
+}
+.scope-pin-clear:focus-visible {
+  outline: 2px solid var(--crit-brand);
+  outline-offset: 1px;
 }
 
 /* Commit picker (sidebar dropdown) */
@@ -5043,6 +5557,7 @@ html[data-theme="light"] .toggle-btn.active {
   overflow: hidden;
   text-overflow: ellipsis;
   flex: 1;
+  min-width: 0;
 }
 .commit-picker-item-time {
   font-size: 10px;
@@ -5890,6 +6405,109 @@ html[data-theme="light"] .toggle-btn.active {
 body.pierre-review .review-conversation:not([data-doc-layout="centered"]) { margin-inline: 0; }
 .review-conversation.collapsed .review-conversation-body { display: none; }
 
+/* Commit context card: what the pinned commit (or range) is for, shown
+   above the review conversation when reviewing commit by commit. */
+.commit-context {
+  margin-bottom: 20px;
+  padding: 14px 16px;
+  background: var(--crit-editor-bg-elevated);
+  border: 1px solid var(--crit-border);
+  border-radius: var(--crit-r-md);
+}
+.commit-context-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--crit-editor-fg-muted);
+}
+.commit-context-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.commit-context-step {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--crit-editor-fg);
+  background: transparent;
+  border: 1px solid var(--crit-border);
+  border-radius: var(--crit-r-sm);
+  cursor: pointer;
+}
+.commit-context-step:hover:not(:disabled) { background: var(--crit-editor-bg-hover); }
+.commit-context-step:disabled { opacity: 0.35; cursor: default; }
+.commit-context-counter {
+  font-weight: 600;
+  color: var(--crit-editor-fg-secondary);
+}
+.commit-context-sha {
+  padding: 1px 6px;
+  font-family: var(--crit-font-mono);
+  font-size: 11px;
+  color: var(--crit-editor-fg-muted);
+  background: transparent;
+  border: 1px solid var(--crit-border);
+  border-radius: var(--crit-r-sm);
+  cursor: pointer;
+}
+.commit-context-sha:hover { color: var(--crit-editor-fg); background: var(--crit-editor-bg-hover); }
+.commit-context-title {
+  margin: 10px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--crit-editor-fg);
+  overflow-wrap: anywhere;
+}
+.commit-context-body {
+  margin-top: 8px;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--crit-editor-fg-secondary);
+  overflow-wrap: anywhere;
+}
+.commit-context-body > :first-child { margin-top: 0; }
+.commit-context-body > :last-child { margin-bottom: 0; }
+.commit-context-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.commit-context-list-item {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  padding: 4px 6px;
+  margin-left: -6px;
+  font-size: 13px;
+  text-align: left;
+  color: var(--crit-editor-fg);
+  background: transparent;
+  border: 0;
+  border-radius: var(--crit-r-sm);
+  cursor: pointer;
+}
+.commit-context-list-item:hover { background: var(--crit-editor-bg-hover); }
+.commit-context-list-sha {
+  flex-shrink: 0;
+  font-family: var(--crit-font-mono);
+  font-size: 11px;
+  color: var(--crit-editor-fg-muted);
+}
+.commit-context-list-msg {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .review-conversation-header {
   display: flex;
   align-items: center;
@@ -6284,11 +6902,13 @@ body.crit-story-active #storyRoot {
 }
 /* When story view is active, hide the flat file layout + its tree,
    but keep header, comments panel, PR panel functional.
-   #fileTreeToggle stays visible — it toggles the chapter rail instead. */
+   #fileTreeToggle stays visible — it toggles the chapter rail instead.
+   The mobile file picker jumps through the flat list, so it goes too. */
 body.crit-story-active #filesContainer,
 body.crit-story-active #reviewConversation,
 body.crit-story-active .file-tree-panel,
-body.crit-story-active #fileTreeResizer { display: none !important; }
+body.crit-story-active #fileTreeResizer,
+body.crit-story-active #mobileFilePickerBar { display: none !important; }
 
 body.crit-story-active #compareRail,
 body.crit-story-active #scopeToggle,
@@ -6649,7 +7269,13 @@ body.crit-story-active .crit-story-rail-resizer { display: block; }
 
 /* ---------- Mobile pass ---------- */
 @media (max-width: 768px) {
-  body.crit-story-active #storyRoot { display: block; }
+  /* dvh follows the phone browser's toolbar, so the pane's end isn't
+     hidden behind it. A browser without dvh drops this height and keeps
+     the 100vh from the base #storyRoot rule. */
+  body.crit-story-active #storyRoot {
+    display: flex; flex-direction: column;
+    height: calc(100dvh / var(--crit-ui-scale) - var(--header-height, 49px));
+  }
   body.crit-story-active .crit-story-rail-resizer { display: none !important; }
   .crit-story-rail {
     position: fixed; top: var(--header-height, 44px); bottom: 0; left: 0; width: calc(82vw / var(--crit-ui-scale)) !important; max-width: 320px; z-index: 40;
@@ -6917,63 +7543,86 @@ button.file-header-chevron:focus-visible { outline: 2px solid var(--crit-brand);
   .theme-preview-main { padding: 16px; }
 }
 
-/* ===== Find in diff (crit-find.js) ===== */
-.crit-find-bar {
+/* ===== Selection toolbar (crit-selection-toolbar.js) ===== */
+.crit-selection-toolbar {
   position: fixed;
-  top: calc(var(--header-height, 49px) + 8px);
-  right: 24px;
-  z-index: 300;
+  top: 0;
+  left: 0;
+  /* Above the find bar (300), under confirm and settings overlays (350+). */
+  z-index: 310;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 4px 4px 8px;
+  padding: 3px;
   background: var(--crit-bg-card);
   border: 1px solid var(--crit-border);
   border-radius: 8px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  user-select: none;
 }
-.crit-find-bar[hidden] { display: none; }
-.crit-find-input {
-  width: 220px;
-  padding: 4px 6px;
-  font-size: 13px;
-  font-family: var(--crit-font-mono);
-  background: var(--crit-editor-bg-elevated);
-  color: var(--crit-editor-fg);
-  border: 1px solid var(--crit-border);
-  border-radius: 4px;
-  outline: none;
-}
-.crit-find-input:focus { border-color: var(--crit-brand); }
-.crit-find-input::placeholder { color: var(--crit-editor-fg-muted); }
-.crit-find-empty .crit-find-input { border-color: var(--crit-red); }
-.crit-find-count {
-  min-width: 72px;
-  padding: 0 4px;
-  font-size: 12px;
-  color: var(--crit-fg-secondary);
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-.crit-find-btn {
-  min-width: 26px;
-  height: 26px;
-  padding: 0 4px;
+.crit-selection-toolbar[hidden] { display: none; }
+.crit-selection-toolbar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 6px 0 8px;
   font-size: 13px;
   background: transparent;
-  color: var(--crit-fg-secondary);
+  color: var(--crit-fg-primary);
   border: none;
-  border-radius: 4px;
+  border-radius: 5px;
   cursor: pointer;
 }
-.crit-find-btn:hover { background: var(--crit-editor-bg-hover); color: var(--crit-fg-primary); }
-.crit-find-btn:focus-visible { outline: none; box-shadow: var(--crit-focus); }
-.crit-find-case { font-size: 12px; font-weight: 600; }
-.crit-find-case[aria-pressed="true"] { background: var(--crit-brand-bg); color: var(--crit-brand); }
-@media (max-width: 768px) {
-  .crit-find-bar { left: 16px; right: 16px; }
-  /* 16px stops iOS Safari zooming the page when the input takes focus. */
-  .crit-find-input { flex: 1 1 auto; width: auto; min-width: 0; font-size: 16px; }
-  .crit-find-count { min-width: 0; white-space: nowrap; }
-  .crit-find-count, .crit-find-btn { flex-shrink: 0; }
+.crit-selection-toolbar-btn:hover { background: var(--crit-editor-bg-hover); }
+.crit-selection-toolbar-btn:focus-visible { outline: none; box-shadow: var(--crit-focus); }
+.crit-selection-toolbar-icon { display: inline-flex; color: var(--crit-fg-secondary); }
+.crit-selection-toolbar-icon svg { width: 14px; height: 14px; }
+/* Comment's icon: the "+" of the line gutter (.line-add), a size smaller. */
+.crit-selection-toolbar-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--crit-brand);
+  color: var(--crit-fg-on-brand);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+.crit-selection-toolbar-shortcut { display: inline-flex; gap: 2px; }
+.crit-selection-toolbar-shortcut[hidden] { display: none; }
+/* Pinned comment templates, before Comment: emoji, text and shortcut as set. */
+.crit-selection-toolbar-pinned {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 3px;
+  padding-right: 3px;
+  border-right: 1px solid var(--crit-border);
+}
+.crit-selection-toolbar-pinned[hidden] { display: none; }
+.crit-selection-toolbar-pin {
+  justify-content: center;
+  min-width: 28px;
+  padding: 0 6px;
+}
+.crit-selection-toolbar-pin-emoji { font-size: 15px; line-height: 1; }
+/* A template text is cut short to keep the bar narrow. */
+.crit-selection-toolbar-pin-text {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.crit-selection-toolbar-shortcut kbd {
+  padding: 0 5px;
+  font-family: var(--crit-font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--crit-fg-secondary);
+  background: var(--crit-bg-elevated);
+  border: 1px solid var(--crit-border);
+  border-radius: var(--crit-r-sm);
 }

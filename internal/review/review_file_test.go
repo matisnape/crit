@@ -1058,3 +1058,56 @@ func TestLoadCritJSON_ExistingReviewKeepsRecordedCWD(t *testing.T) {
 		t.Errorf("CWD = %q, want the recorded directory to survive a load", cj.CWD)
 	}
 }
+
+// A daemon with no files yet saves "files": null. `crit comment` then assigns
+// into Files, so loading must not return a nil map (it used to panic, found by
+// the GitLab roundtrip against a fresh `crit --mr N --remote` daemon).
+func TestLoadCritJSON_NullFilesLoadsAsEmptyMap(t *testing.T) {
+	testutil.SetHome(t, t.TempDir())
+	identity := filepath.Join(t.TempDir(), "reviews", "aaaaaaaaaaaa")
+	if err := SaveCritJSON(identity, CritJSON{Branch: "feature"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(ReviewPathsFor(identity).Review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(`"files": null`)) {
+		t.Fatalf("fixture should store files as null, got:\n%s", data)
+	}
+
+	cj, err := LoadCritJSON(identity)
+	if err != nil {
+		t.Fatalf("LoadCritJSON: %v", err)
+	}
+	if cj.Files == nil {
+		t.Fatal("Files is nil; writers that assign into it would panic")
+	}
+}
+
+// A review file created from a subfolder must take base_branch from the
+// project config at the repository root (#1255), not from the review's
+// storage folder, where no project config ever lives.
+func TestLoadCritJSON_NewReviewUsesRootProjectBaseBranch(t *testing.T) {
+	testutil.SetHome(t, t.TempDir())
+	repo := testutil.InitTestRepo(t)
+	trunkSHA := strings.TrimSpace(testutil.Git(t, repo, "rev-parse", "HEAD"))
+	testutil.Git(t, repo, "branch", "trunk")
+	testutil.WriteFile(t, filepath.Join(repo, "later.md"), "later\n")
+	testutil.Git(t, repo, "add", "later.md")
+	testutil.Git(t, repo, "commit", "-m", "later on main")
+	testutil.WriteFile(t, filepath.Join(repo, ".crit.config.json"), `{"base_branch":"trunk"}`)
+	sub := filepath.Join(repo, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(sub)
+
+	cj, err := LoadCritJSON(filepath.Join(t.TempDir(), "reviews", "aaaaaaaaaaaa"))
+	if err != nil {
+		t.Fatalf("LoadCritJSON: %v", err)
+	}
+	if cj.BaseRef != trunkSHA {
+		t.Errorf("BaseRef = %q, want trunk %q from the root project config", cj.BaseRef, trunkSHA)
+	}
+}

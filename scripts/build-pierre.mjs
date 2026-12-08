@@ -13,38 +13,43 @@
 // can rebuild and require a clean git diff on every platform.
 import { build } from "esbuild";
 import { gzipSync } from "zlib";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { bundledLanguagesInfo, bundledThemesInfo, bundledThemes, normalizeTheme } from "shiki";
+import { EXTENSION_TO_FILE_FORMAT } from "@pierre/diffs";
 import { themePalette } from './crit-theme-palette.mjs';
 
 export const PIERRE_DIR = "web/pierre";
 
-// Shiki grammars shipped in the binary. Shiki bundles 260 grammars (7.8MB raw)
-// and Go embeds files uncompressed, so shipping all of them would push the
-// binary ~9MB past its budget. This covers mainstream languages plus
-// everything Crit's special cases rely on; other files render as plain text.
-// Grammars that embed others (vue → css/ts, markdown fences) still resolve
-// those as static chunk imports. See docs/frontend-js.md for the table vs the
-// previous highlight.js coverage.
-export const SHIKI_LANGS = [
-  "angular-html", "angular-ts", "apache", "applescript", "asm", "astro", "awk", "bat", "bicep", "blade",
-  "c", "cairo", "clarity", "clojure", "cmake", "cobol", "coffee", "cpp", "crystal", "csharp", "css", "csv",
-  "d", "dart", "diff", "docker", "dotenv", "elixir", "elm", "erb", "erlang", "fish", "fortran-free-form",
-  "fsharp", "gherkin", "git-commit", "git-rebase", "gleam", "glsl", "go", "graphql", "groovy", "haml",
-  "handlebars", "haskell", "hcl", "hlsl", "html", "html-derivative", "http", "ini", "java", "javascript",
-  "jinja", "json", "json5", "jsonc", "jsonl", "jsx", "julia", "just", "kotlin", "latex", "less", "liquid",
-  "log", "lua", "make", "markdown", "matlab", "mdx", "move", "nginx", "nim", "nix", "nushell",
-  "objective-c", "objective-cpp", "ocaml", "odin", "perl", "php", "postcss", "powershell", "prisma",
-  "proto", "pug", "purescript", "python", "r", "razor", "regexp", "ruby", "rust", "sass", "scala", "scss",
-  "shellscript", "shellsession", "solidity", "sql", "ssh-config", "stylus", "svelte", "swift",
-  "terraform", "tex", "toml", "tsv", "tsx", "twig", "typescript", "v", "vb", "viml", "vue", "vyper",
-  "wasm", "wgsl", "xml", "yaml", "zig",
-  // Languages highlight.js covered that Shiki has (fenced code and files):
-  "actionscript-3", "ada", "asciidoc", "bsl", "common-lisp", "coq", "haxe", "hy", "llvm", "nsis",
-  "openscad", "pascal", "prolog", "puppet", "qml", "sas", "scheme", "smalltalk", "stata", "tcl",
-  "vala", "verilog", "vhdl", "wolfram",
+// Shiki grammars shipped in the binary: every language @pierre/diffs can
+// detect from a file name, plus the few that only appear as markdown fence
+// info strings. Deriving the list from Pierre's own extension table means a
+// file whose language Pierre detects always has a grammar to load; a
+// hand-kept list kept dropping some (Pierre picked the language, the file
+// rendered as plain text). Shiki grammars Pierre never detects stay out to
+// keep the binary small, unless FENCE_LANGS names them. A Pierre bump that
+// maps new extensions grows web/pierre; `make verify-assets` and the asset
+// budget show it. Grammars that embed others (vue → css/ts, markdown fences)
+// still resolve those as static chunk imports.
+const FENCE_LANGS = [
+  "html-derivative", "just", "latex", "objective-c", "shellsession", "coq", "nsis", "openscad",
 ];
+
+const canonicalLang = new Map(bundledLanguagesInfo.flatMap(l => [l.id, ...(l.aliases || [])].map(id => [id, l.id])));
+
+export const SHIKI_LANGS = [...new Set([...Object.values(EXTENSION_TO_FILE_FORMAT), ...FENCE_LANGS].map(id => {
+  const canonical = canonicalLang.get(id);
+  if (!canonical) throw new Error(`Pierre or FENCE_LANGS names ${id}, which Shiki does not bundle`);
+  return canonical;
+}))].sort();
+
+// Every name a file or fence can use for a shipped grammar (ids and aliases),
+// written to web/pierre/languages.json so the Go side can reject a
+// `languages` config value that would render as plain text.
+export const SHIKI_LANG_NAMES = bundledLanguagesInfo
+  .filter(l => SHIKI_LANGS.includes(l.id))
+  .flatMap(l => [l.id, ...(l.aliases || [])])
+  .sort();
 
 // Use Shiki's public fine-grained bundle API instead of rewriting its generated
 // index. Keep all themes, selected grammars, and the JavaScript regex engine.
@@ -73,10 +78,16 @@ const fineGrainedShiki = {
         export const { codeToHtml } = createSingletonShorthands(createHighlighter);
       ` };
     });
-    // Pierre only imports shiki/wasm for preferredHighlighter 'shiki-wasm';
-    // Crit uses the JS regex engine, so keep the ~230 KB WASM chunk out.
+    // Pierre resolves grammars through shiki/langs' bundledLanguages; point it
+    // at the same trimmed set so it does not pull every Shiki grammar.
+    b.onResolve({ filter: /^shiki\/langs$/ }, () => ({ path: "shiki", namespace: "crit-shiki" }));
+    // Pierre only imports shiki/wasm for preferredHighlighter 'shiki-wasm' and
+    // @pierre/highlights for 'highlights'; Crit pins 'shiki-js' (JS regex
+    // engine), so keep both WASM payloads (~230 KB + ~400 KB) out.
     b.onResolve({ filter: /^shiki\/wasm$/ }, () => ({ path: "shiki-wasm-stub", namespace: "crit-stub" }));
-    b.onLoad({ filter: /.*/, namespace: "crit-stub" }, () => ({ contents: "export default null;", loader: "js" }));
+    b.onResolve({ filter: /^@pierre\/highlights(\/.*)?$/ }, () => ({ path: "highlights-stub", namespace: "crit-stub" }));
+    b.onLoad({ filter: /^shiki-wasm-stub$/, namespace: "crit-stub" }, () => ({ contents: "export default null;", loader: "js" }));
+    b.onLoad({ filter: /^highlights-stub$/, namespace: "crit-stub" }, () => ({ contents: HIGHLIGHTS_STUB, loader: "js" }));
   },
 };
 
@@ -85,28 +96,44 @@ const fineGrainedShiki = {
 // and Pierre's line metrics stay CSS px, and Pierre mixes the two: a scaled
 // page got wrong item heights, scroll clamps and render windows. Patch every
 // rect height that feeds CodeView's layout model to CSS px (Chromium-only
-// scope, as the story states). Each patch must match exactly once, so a
+// scope, as the story states). Each patch must match exactly its expected count, so a
 // Pierre upgrade that moves one fails the build instead of skipping it.
 const CSS_HEIGHT = "__critCssHeight";
+// An entry is [from, to] (exactly one match) or [from, to, count].
 const ZOOM_PATCHES = {
   "components/CodeView.js": [
     ["this.header.element.getBoundingClientRect().height", `${CSS_HEIGHT}(this.header.element)`],
     ["this.footer.element.getBoundingClientRect().height", `${CSS_HEIGHT}(this.footer.element)`],
     ["this.root?.getBoundingClientRect().height ?? 0", `(this.root ? ${CSS_HEIGHT}(this.root) : 0)`],
+    // Dev-only height validators and the zero-size check of requestScroll.
+    ["item.element.getBoundingClientRect().height", `${CSS_HEIGHT}(item.element)`],
+    ["this.stickyContainer.getBoundingClientRect().height", `${CSS_HEIGHT}(this.stickyContainer)`],
+    ["const { width, height } = this.root.getBoundingClientRect();", `const { width } = this.root.getBoundingClientRect(), height = ${CSS_HEIGHT}(this.root);`],
   ],
   "components/VirtualizedFile.js": [
     ["line.getBoundingClientRect().height", `${CSS_HEIGHT}(line)`],
     ["line.nextElementSibling.getBoundingClientRect().height", `${CSS_HEIGHT}(line.nextElementSibling)`],
     ["child.getBoundingClientRect().height", `${CSS_HEIGHT}(child)`],
+    // Dev-only size check.
+    ["const rect = this.fileContainer.getBoundingClientRect();", `const rect = { height: ${CSS_HEIGHT}(this.fileContainer) };`],
   ],
   "components/VirtualizedFileDiff.js": [
     ["line.getBoundingClientRect().height", `${CSS_HEIGHT}(line)`],
     ["line.nextElementSibling.getBoundingClientRect().height", `${CSS_HEIGHT}(line.nextElementSibling)`],
     ["child.getBoundingClientRect().height", `${CSS_HEIGHT}(child)`],
+    // Dev-only size check.
+    ["const rect = this.fileContainer.getBoundingClientRect();", `const rect = { height: ${CSS_HEIGHT}(this.fileContainer) };`],
   ],
+  // The Virtualizer behind File/FileDiff when one is passed in.
+  "components/Virtualizer.js": [
+    ["fileElement.getBoundingClientRect().height", `${CSS_HEIGHT}(fileElement)`],
+    ["return this.root.getBoundingClientRect().height;", `return ${CSS_HEIGHT}(this.root);`],
+    ["return rect.top - scrollContainerTop;", "return (rect.top - scrollContainerTop) / (element.currentCSSZoom || 1);"],
+  ],
+  // Pierre 1.7 reads each child's height in two places.
   "managers/ResizeManager.js": [
-    ["child1.getBoundingClientRect().height", `${CSS_HEIGHT}(child1)`],
-    ["child2.getBoundingClientRect().height", `${CSS_HEIGHT}(child2)`],
+    ["child1.getBoundingClientRect().height", `${CSS_HEIGHT}(child1)`, 2],
+    ["child2.getBoundingClientRect().height", `${CSS_HEIGHT}(child2)`, 2],
   ],
 };
 // Snapped to Chromium's 1/64 px layout unit: 0.8, 0.9 and 1.1 are inexact in
@@ -127,16 +154,26 @@ const pierreZoomPatches = {
     b.onLoad({ filter }, args => {
       const rel = Object.keys(ZOOM_PATCHES).find(k => args.path.replace(/\\/g, "/").endsWith(`/dist/${k}`));
       let code = readFileSync(args.path, "utf8");
-      for (const [from, to] of ZOOM_PATCHES[rel]) {
+      for (const [from, to, want = 1] of ZOOM_PATCHES[rel]) {
         const n = code.split(from).length - 1;
-        if (n !== 1) throw new Error(`crit-pierre-zoom: ${rel}: expected 1 match of ${JSON.stringify(from)}, found ${n}`);
-        code = code.replace(from, to);
+        if (n !== want) throw new Error(`crit-pierre-zoom: ${rel}: expected ${want} match(es) of ${JSON.stringify(from)}, found ${n}`);
+        code = code.replaceAll(from, to);
       }
       zoomPatched.add(rel);
       return { contents: code + CSS_HEIGHT_FN, loader: "js" };
     });
   },
 };
+
+// Stand-in for @pierre/highlights (Pierre's WASM highlighter). Pierre only
+// reaches it when preferredHighlighter is 'highlights'; Crit never sets that.
+const HIGHLIGHTS_STUB = `
+const off = () => { throw new Error("@pierre/highlights is not bundled in Crit; use preferredHighlighter 'shiki-js'"); };
+export class LiveTokenizer { constructor() { off(); } }
+export const codeToTokens = off;
+export const isSupportedLanguage = () => false;
+export const themes = {};
+`;
 
 const ENTRY = `\
 import {
@@ -174,6 +211,14 @@ window.PierreDiffs = {
 };
 `;
 
+const critEntry = {
+  name: "crit-pierre-entry",
+  setup(b) {
+    b.onResolve({ filter: /^crit-pierre-entry$/ }, () => ({ path: "crit-pierre-entry", namespace: "crit-entry" }));
+    b.onLoad({ filter: /.*/, namespace: "crit-entry" }, () => ({ contents: ENTRY, resolveDir: process.cwd(), loader: "js" }));
+  },
+};
+
 export async function buildPierre() {
   const palettes = await Promise.all(bundledThemesInfo.map(async info => {
     const theme = normalizeTheme((await bundledThemes[info.id]()).default);
@@ -186,8 +231,16 @@ export async function buildPierre() {
   // without the Pierre bundle.
   writeFileSync(join(PIERRE_DIR, "palettes.js"),
     `window.crit=window.crit||{};window.crit.palettes=${JSON.stringify(palettes)};\n`);
+  writeFileSync(join(PIERRE_DIR, "languages.json"), JSON.stringify(SHIKI_LANG_NAMES, null, 1) + "\n");
+  // One build, two entries: the page bundle and the highlight worker share
+  // chunks, and each Shiki grammar/theme stays a lazy chunk. Pierre's
+  // worker-portable.js is not used: since 1.6 it inlines every theme plus the
+  // Oniguruma and Highlights WASM (~500 KB gzip).
   const result = await build({
-    stdin: { contents: ENTRY, resolveDir: process.cwd(), sourcefile: "pierre-entry.js", loader: "js" },
+    entryPoints: [
+      { in: "crit-pierre-entry", out: "pierre-diffs" },
+      { in: "@pierre/diffs/worker/worker.js", out: "pierre-worker" },
+    ],
     bundle: true,
     format: "esm",
     splitting: true,
@@ -195,19 +248,14 @@ export async function buildPierre() {
     platform: "browser",
     target: "es2022",
     outdir: PIERRE_DIR,
-    entryNames: "pierre-diffs",
     chunkNames: "chunk-[hash]",
     legalComments: "none",
-    plugins: [fineGrainedShiki, pierreZoomPatches],
+    plugins: [critEntry, fineGrainedShiki, pierreZoomPatches],
     metafile: true,
     logLevel: "warning",
   });
   const unpatched = Object.keys(ZOOM_PATCHES).filter(k => !zoomPatched.has(k));
   if (unpatched.length) throw new Error(`crit-pierre-zoom: never loaded ${unpatched.join(", ")}`);
-  // The portable worker has no static imports; its only dynamic import is the
-  // Oniguruma WASM chunk used by the 'shiki-wasm' engine, which Crit does not
-  // select (it uses the JS regex engine), so the WASM chunk is not shipped.
-  copyFileSync("node_modules/@pierre/diffs/dist/worker/worker-portable.js", join(PIERRE_DIR, "pierre-worker.js"));
   for (const name of readdirSync(PIERRE_DIR).filter(n => n.endsWith(".js"))) {
     const path = join(PIERRE_DIR, name);
     writeFileSync(`${path}.gz`, deterministicGzip(readFileSync(path)));

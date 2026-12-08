@@ -9,6 +9,7 @@ import (
 
 	"github.com/tomasz-tomczyk/crit/internal/config"
 	"github.com/tomasz-tomczyk/crit/internal/daemon"
+	"github.com/tomasz-tomczyk/crit/internal/userdirs"
 )
 
 // startDaemonForReconnect is daemon.StartDaemonInDir in production; tests may replace it.
@@ -83,28 +84,41 @@ func daemonArgsFromCliArgs(sessionKey string, cliArgs []string) []string {
 
 // resolveReconnectReviewDir picks the review folder for a dead-daemon reconnect.
 // Prefers the stale session registry's review_path (needed for --output reviews).
+// When that path is gone (the user moved ~/.crit to the XDG state folder) or
+// there is no registry entry, the review is looked up in every state root, so
+// a review written under another root (see userdirs.StateDirs) still resumes
+// from where it lives.
 func resolveReconnectReviewDir(key string, stale daemon.SessionEntry) (string, error) {
 	if stale.ReviewPath != "" {
 		critPath := ReviewPathsFor(stale.ReviewPath).Review
-		if _, err := os.Stat(critPath); err != nil {
-			if os.IsNotExist(err) {
-				return "", fmt.Errorf("no review found for session %s at %s", key, stale.ReviewPath)
-			}
+		_, err := os.Stat(critPath)
+		if err == nil {
+			return stale.ReviewPath, nil
+		}
+		if !os.IsNotExist(err) {
 			return "", fmt.Errorf("stat review for session %s: %w", key, err)
 		}
-		return stale.ReviewPath, nil
+		if dir, ok := daemon.FindReviewDir(key); ok {
+			return dir, nil
+		}
+		return "", fmt.Errorf("no review found for session %s at %s", key, stale.ReviewPath)
+	}
+	if dir, ok := daemon.FindReviewDir(key); ok {
+		return dir, nil
 	}
 	return daemon.ReviewFilePath(key)
 }
 
 // daemonArgsForReconnect rebuilds _serve argv including flags not stored in cli_args.
-func daemonArgsForReconnect(sessionKey string, cliArgs []string, stale daemon.SessionEntry, reviewDir string) []string {
+// noOpen comes from the reconnecting CLI (--no-open or no_open in config).
+func daemonArgsForReconnect(sessionKey string, cliArgs []string, stale daemon.SessionEntry, reviewDir string, noOpen bool) []string {
 	args := daemonArgsFromCliArgs(sessionKey, cliArgs)
 	args = appendReconnectPathFlags(sessionKey, args, reviewDir)
 	args = daemon.AppendCommonDaemonFlags(args, daemon.CommonDaemonFlags{
 		Host:                        stale.Host,
 		PublicURL:                   stale.PublicURL,
 		AllowUnauthenticatedNetwork: config.NeedsUnauthenticatedNetworkAck(stale.Host, stale.PublicURL),
+		NoOpen:                      noOpen,
 	})
 	return args
 }
@@ -137,7 +151,7 @@ func planReconnectFlags(reviewDir string) []string {
 	if err != nil {
 		return nil
 	}
-	plansRoot := filepath.Join(home, ".crit", "plans")
+	plansRoot := filepath.Join(userdirs.StateDir(home), "plans")
 	parent := filepath.Dir(reviewDir)
 	if !strings.HasSuffix(filepath.ToSlash(reviewDir), "/.crit") {
 		return nil
@@ -201,7 +215,7 @@ func reconnectDir(cj CritJSON, stale daemon.SessionEntry) (string, error) {
 }
 
 // reconnectDeadSession restarts a daemon for an existing review folder.
-func reconnectDeadSession(key string, stale daemon.SessionEntry, quiet bool) (daemon.SessionEntry, error) {
+func reconnectDeadSession(key string, stale daemon.SessionEntry, noOpen, quiet bool) (daemon.SessionEntry, error) {
 	revDir, err := resolveReconnectReviewDir(key, stale)
 	if err != nil {
 		return daemon.SessionEntry{}, err
@@ -218,7 +232,7 @@ func reconnectDeadSession(key string, stale daemon.SessionEntry, quiet bool) (da
 	if err := json.Unmarshal(data, &cj); err != nil {
 		return daemon.SessionEntry{}, fmt.Errorf("parsing review for session %s: %w", key, err)
 	}
-	daemonArgs := daemonArgsForReconnect(key, cj.CliArgs, stale, revDir)
+	daemonArgs := daemonArgsForReconnect(key, cj.CliArgs, stale, revDir, noOpen)
 	dir, err := reconnectDir(cj, stale)
 	if err != nil {
 		return daemon.SessionEntry{}, err

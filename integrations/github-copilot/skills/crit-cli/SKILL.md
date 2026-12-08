@@ -61,7 +61,7 @@ The JSON status output exposes the candidates in `sessions`.
       "author": "User Name",
       "resolved": false,
       "replies": [
-        { "id": "rp_b4a5c6", "body": "Thanks, addressed the minor issues", "author": "Copilot" }
+        { "id": "rp_b4a5c6", "body": "Thanks, addressed the minor issues", "author": "GitHub Copilot" }
       ]
     }
   ],
@@ -78,7 +78,7 @@ The JSON status output exposes the candidates in `sessions`.
           "author": "User Name",
           "resolved": false,
           "replies": [
-            { "id": "rp_c7d8e9", "body": "Fixed by extracting to helper", "author": "Copilot" }
+            { "id": "rp_c7d8e9", "body": "Fixed by extracting to helper", "author": "GitHub Copilot" }
           ]
         }
       ]
@@ -98,28 +98,29 @@ Field rules:
 
 ```bash
 # Review-level (general feedback)
-crit comment --author 'Copilot' '<body>'
+crit comment --author 'GitHub Copilot' '<body>'
 
 # File-level (whole file, no line numbers)
-crit comment --author 'Copilot' <path> '<body>'
+crit comment --author 'GitHub Copilot' <path> '<body>'
 
 # Line (single line or range)
-crit comment --author 'Copilot' <path>:<line> '<body>'
-crit comment --author 'Copilot' <path>:<start>-<end> '<body>'
+crit comment --author 'GitHub Copilot' <path>:<line> '<body>'
+crit comment --author 'GitHub Copilot' <path>:<start>-<end> '<body>'
 
 # DOM pin (live review or HTML preview). File:line is rejected there.
-crit comment --author 'Copilot' --selector '<css>' '<body>'
-crit comment --author 'Copilot' --selector '<css>' --route <path> '<body>'
+crit comment --author 'GitHub Copilot' --selector '<css>' '<body>'
+crit comment --author 'GitHub Copilot' --selector '<css>' --route <path> '<body>'
 
 # Reply to an existing comment
-crit comment --reply-to <id> --author 'Copilot' '<body>'
+crit comment --reply-to <id> --author 'GitHub Copilot' '<body>'
 ```
 
 Hard rules:
-- **Always pass `--author 'Copilot'`** (or your agent name) so comments are attributed correctly.
+- **Always pass `--author 'GitHub Copilot'`** (or your agent name) so comments are attributed correctly.
 - **Always single-quote the body** — double quotes break on backticks and shell metachars.
 - **Line numbers reference the file on disk** (1-indexed), not diff line numbers.
 - **Reply bodies support markdown** — use code fences and inline code where helpful.
+- **Point at another comment by its id.** `crit comment` prints the new id (`Added comment c_1a2b3c on …`). Write `c_1a2b3c`, or a link like `[the first case](#c_1a2b3c)`, in a body and the reviewer can click it to jump to that comment. When one problem repeats, explain it once and point the other comments at it. Don't write full URLs: you don't know which host the reviewer opened.
 - **Only pass `--resolve` when the user explicitly asks.** Never resolve proactively.
 - **Live reviews and HTML preview** do not take `<path>:<line>`. Pin with `--selector <css>`. `--route` is the page path (default `/` for live, `/preview-content` for preview). In `--json`, use `"selector"` and `"route"`.
 
@@ -169,17 +170,17 @@ Scope inference (when `scope` omitted): has `reply_to` → reply; no `file`/`pat
 If `crit comment` errors with "comment found in multiple files", IDs collided across files. Disambiguate with `--path`:
 
 ```bash
-crit comment --reply-to c_a1b2c3 --path src/auth.go --author 'Copilot' 'Fixed the null check'
+crit comment --reply-to c_a1b2c3 --path src/auth.go --author 'GitHub Copilot' 'Fixed the null check'
 ```
 
 In `--json` mode, set the `file` field on the entry. Review-level IDs (`r_…`) are globally unique and never need this.
 
 ## Plan-mode comments
 
-Plan reviews (via `crit plan` or the ExitPlanMode hook) store the review file in `~/.crit/plans/<slug>/`. **Always pass `--plan <slug>`** — without it, `crit comment` looks in the project root and won't find the comments. The slug is shown in the review feedback prompt.
+Plan reviews (via `crit plan` or the ExitPlanMode hook) store the review file in `<state>/plans/<slug>/` (`<state>` is crit's state folder: `~/.local/state/crit/` on new installs, `~/.crit/` on existing ones). **Always pass `--plan <slug>`** — without it, `crit comment` looks in the project root and won't find the comments. The slug is shown in the review feedback prompt.
 
 ```bash
-crit comment --plan my-plan-2026-03-23 --reply-to c_a1b2c3 --author 'Copilot' 'Updated the plan'
+crit comment --plan my-plan-2026-03-23 --reply-to c_a1b2c3 --author 'GitHub Copilot' 'Updated the plan'
 ```
 
 ## GitHub PR sync
@@ -188,12 +189,13 @@ crit comment --plan my-plan-2026-03-23 --reply-to c_a1b2c3 --author 'Copilot' 'U
 crit pull [pr-number]                                    # Fetch PR review comments into the review file
 crit push [--dry-run] [--event <type>] [-m <msg>] [pr]   # Post review comments as a GitHub PR review
 crit push --viewed [pr]                                  # Also tick files marked viewed on the GitHub PR
+crit push --commit <sha> [pr]                            # Pin the review to the reviewed commit; in CI pass the PR/MR head SHA, not the merge commit
 crit pull --viewed [pr]                                  # Also fetch files ticked viewed on the GitHub PR
 ```
 
 Requires `gh` CLI installed and authenticated. PR number is auto-detected from the current branch.
 
-`--event` values: `comment` (default), `approve`, `request-changes`. `-m` adds a review-level body message.
+`--event` values: `comment` (default), `approve`, `request-changes`. `-m` adds a review-level body message. With `--commit`, GitHub records the review (approval included) on the pinned commit; GitLab refuses `--event approve` unless the pin is still the MR head.
 
 ## Sharing
 

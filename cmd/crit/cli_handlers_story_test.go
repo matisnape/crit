@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/tomasz-tomczyk/crit/internal/daemon"
+	"github.com/tomasz-tomczyk/crit/internal/forge"
 	"github.com/tomasz-tomczyk/crit/internal/github"
 	"github.com/tomasz-tomczyk/crit/internal/review"
 	"github.com/tomasz-tomczyk/crit/internal/session"
@@ -272,6 +273,44 @@ func TestStoryPrepWritesText(t *testing.T) {
 	}
 }
 
+// TestStoryPrepLeavesWorkingTreeClean covers #1263: building the story scope
+// set the session focus, which wrote active_diff_scope (and review.lock) to
+// <repo>/.crit because the snapshot session had no review path.
+func TestStoryPrepLeavesWorkingTreeClean(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		output bool
+	}{
+		{name: "default output"},
+		{name: "explicit output", output: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, baseSHA, headSHA := setupStoryRepo(t)
+			// setupStoryRepo uses the repo as HOME and seeds the legacy
+			// ~/.crit state dir inside it. Move HOME out and drop the seed.
+			testutil.SetHome(t, t.TempDir())
+			if err := os.RemoveAll(filepath.Join(dir, ".crit")); err != nil {
+				t.Fatal(err)
+			}
+			outDir := filepath.Join(t.TempDir(), "out")
+			args := []string{"--range", baseSHA + ".." + headSHA}
+			if tc.output {
+				args = append(args, "--output", outDir)
+			}
+			prepPath := filepath.Join(t.TempDir(), "prep.txt")
+			if err := runStoryE(append(args, "--prep", prepPath)); err != nil {
+				t.Fatalf("prep failed: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".crit")); !os.IsNotExist(err) {
+				t.Errorf("prep created %s/.crit (stat err: %v)", dir, err)
+			}
+			if _, err := os.Stat(outDir); !os.IsNotExist(err) {
+				t.Errorf("prep wrote into --output dir %s (stat err: %v)", outDir, err)
+			}
+		})
+	}
+}
+
 func TestStoryClearRemovesStory(t *testing.T) {
 	setupStoryRepo(t)
 	critPath, err := resolveStoryReviewPath(nil)
@@ -500,5 +539,17 @@ func TestStoryFixtureDuplicateRejected(t *testing.T) {
 	cj, _ := review.LoadCritJSON(critPath)
 	if cj.Story != nil {
 		t.Fatal("rejected story must not be persisted")
+	}
+}
+
+func TestRunStoryE_BareChangeFlagGoesThroughDetection(t *testing.T) {
+	prevSelect := forge.SelectProviderFn
+	t.Cleanup(func() { forge.SelectProviderFn = prevSelect })
+	detectErr := errors.New("no PR for branch")
+	forge.SelectProviderFn = func(forge.Kind) (forge.Provider, error) { return nil, detectErr }
+
+	// Without resolution, `--pr --no-open` would take "--no-open" as the PR spec.
+	if err := runStoryE([]string{"--pr", "--no-open"}); !errors.Is(err, detectErr) {
+		t.Fatalf("crit story --pr error = %v, want detection error", err)
 	}
 }

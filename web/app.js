@@ -102,6 +102,16 @@
       else renderReviewConversation();
     }
     const done = function(card) { flashCommentRefTarget(card, target.replyId); };
+    // Story view: a card already shown in the current chapter is used where
+    // it is, without switching chapters (a file can sit in several chapters).
+    if (!pierreViewActive()) {
+      const storyCard = document.querySelector('.comment-card[data-comment-id="' + CSS.escape(target.comment.id) + '"]');
+      if (storyCard) {
+        openStoryFileGroup(storyCard);
+        done(storyCard);
+        return;
+      }
+    }
     // A card already mounted in the review list is aligned directly.
     // pierreJumpToComment would scroll to the file first, jumping the list to
     // the top of the file and back when the card is nearby. Only look inside
@@ -118,16 +128,20 @@
     else scrollToReviewComment(target.comment.id, done);
   }
 
+  // A fragment that looks like a crit ID always jumps (an unknown one shows
+  // the not-found toast); any other fragment jumps only when a loaded comment
+  // has that id (crit-web or forge ids). Returns whether it was a comment link.
   function jumpToHashComment() {
-    const m = COMMENT_ID_HASH.exec(location.hash);
-    if (m) jumpToCommentId(m[1]);
+    let id;
+    try { id = decodeURIComponent(location.hash.slice(1)); } catch { return false; }
+    if (!COMMENT_ID_HASH.test('#' + id) && !findCommentTarget(id)) return false;
+    jumpToCommentId(id);
+    return true;
   }
   // Until init() has loaded the comments, every ID would be "not found";
-  // init() itself jumps to the hash once they are in.
+  // init() itself jumps to the hash once they are in (scrollToHashHeading).
   let hashJumpReady = false;
-  window.addEventListener('hashchange', function() {
-    if (hashJumpReady) jumpToHashComment();
-  });
+  // hashchange is handled by scrollToHashHeading (comment links first).
 
   // Following a link to the hash already in the address fires no hashchange.
   document.addEventListener('click', function(e) {
@@ -135,6 +149,239 @@
     if (!ref || location.hash !== '#' + ref.dataset.refId) return;
     e.preventDefault();
     jumpToCommentId(ref.dataset.refId);
+  });
+
+  // A quoted comment's line label links to its quote (goToQuote). Comment ID
+  // links are plain <a href="#id"> anchors (see linkifyCommentRefs).
+  const COMMENT_LINK = '.comment-line-ref[role="link"]';
+
+  // Scroll to a comment card given just its id, wherever it lives.
+  function scrollToCommentRef(id) { jumpToCommentId(id); }
+
+  document.addEventListener('click', function(e) {
+    const link = e.target.closest && e.target.closest(COMMENT_LINK);
+    if (link) {
+      e.preventDefault();
+      goToQuote(link.closest('.comment-card').dataset.commentId);
+      return;
+    }
+    // A quote highlight goes to its comment. Deferred so a double or triple
+    // click that selects text inside the highlight doesn't jump. A link in
+    // the highlight keeps its own click, and the innermost highlight wins, so
+    // a draft's highlight inside a saved one doesn't jump away from the form.
+    if (e.defaultPrevented || e.detail !== 1 || !e.target.closest) return;
+    if (e.target.closest('a[href]')) return;
+    const mark = e.target.closest('mark.quote-highlight');
+    const quoteId = mark ? (!mark.dataset.commentId.startsWith('draft-') && mark.dataset.commentId) : pierreQuoteAt(e);
+    if (quoteId) {
+      setTimeout(function() {
+        if (window.getSelection().isCollapsed) scrollToCommentRef(quoteId);
+      }, 300);
+    }
+  });
+
+  // Code view and story view paint quotes inside Pierre's shadow roots as
+  // ranges, not elements: find the saved comment whose quote is under the
+  // pointer from the ranges' boxes. An open form's quote has no comment.
+  function pierreQuoteAt(e) {
+    const host = pierreHostOf(e);
+    return host ? pierreDecorations.quoteAt(host, e.clientX, e.clientY) : null;
+  }
+  // The Pierre host an event happened in, or null. Call it while the event
+  // is dispatching: composedPath() is empty afterwards.
+  function pierreHostOf(e) {
+    const inner = e.composedPath ? e.composedPath()[0] : null;
+    if (!inner || inner.nodeType !== 1 || inner.closest('a[href], button')) return null;
+    const root = inner.getRootNode();
+    return (root && root.host) || null;
+  }
+
+  // A highlight pseudo can't set a cursor, so the host under the pointer
+  // gets data-crit-quote-hover while a saved quote is under it (unsafeCSS).
+  // The ranges are checked at most once a frame, for the latest move.
+  let quoteHoverHost = null;
+  let quoteHoverMove = null;
+  document.addEventListener('pointermove', function(e) {
+    if (e.pointerType === 'touch') return;
+    if (!quoteHoverMove) {
+      requestAnimationFrame(function() {
+        const move = quoteHoverMove;
+        quoteHoverMove = null;
+        const host = move.host && pierreDecorations.quoteAt(move.host, move.x, move.y) ? move.host : null;
+        if (host === quoteHoverHost) return;
+        if (quoteHoverHost) quoteHoverHost.removeAttribute('data-crit-quote-hover');
+        if (host) host.setAttribute('data-crit-quote-hover', '');
+        quoteHoverHost = host;
+      });
+    }
+    quoteHoverMove = { host: pierreHostOf(e), x: e.clientX, y: e.clientY };
+  }, { passive: true });
+
+  document.addEventListener('keydown', function(e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const link = e.target.closest && e.target.closest(COMMENT_LINK);
+    if (!link) return;
+    e.preventDefault();
+    goToQuote(link.closest('.comment-card').dataset.commentId);
+  });
+
+  // Scroll to and flash a comment's quote. In a rendered document the quote
+  // is a highlight element (a diagram label's is an SVG <tspan>, so match any
+  // element). In code view and story view it is a range in Pierre's shadow
+  // DOM (goToPierreQuote).
+  function goToQuote(commentId) {
+    const marks = document.querySelectorAll('#filesContainer .quote-highlight[data-comment-id="' + CSS.escape(commentId) + '"]');
+    if (marks.length === 0) { goToPierreQuote(commentId); return; }
+    // Same alignment as scrollToCommentRef: a smooth scroll is cut short when
+    // files mount on the way, and a newer jump supersedes this one.
+    const seq = ++pierreJumpSeq;
+    marks.forEach(function(m) { restartFlash(m, 'comment-ref-flash'); });
+    scrollPierreElementIntoView(marks[0], function() { return seq === pierreJumpSeq; });
+  }
+
+  function goToPierreQuote(commentId) {
+    const quoteStart = function() {
+      const range = pierreDecorations.quoteRange(commentId);
+      if (!range) return null;
+      const node = range.startContainer;
+      return node.nodeType === 1 ? node : node.parentElement;
+    };
+    const show = function(el) {
+      if (storyActive()) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      else {
+        const seq = ++pierreJumpSeq;
+        scrollPierreElementIntoView(el, function() { return seq === pierreJumpSeq; });
+      }
+      pierreDecorations.flashQuote(commentId);
+    };
+    const el = quoteStart();
+    if (el) { show(el); return; }
+    // The card is under the quote's last line, so the quote is nearly always
+    // mounted. A long range in the review list can start above what Pierre
+    // has drawn: scroll its first line in, then wait for the range.
+    if (storyActive() || !pierreView) return;
+    const owner = files.find(function(f) { return (f.comments || []).some(function(c) { return c.id === commentId; }); });
+    const comment = owner && owner.comments.find(function(c) { return c.id === commentId; });
+    if (!comment) return;
+    pierreView.scrollToLine(owner.path, comment.start_line, comment.side, 'center').then(function() {
+      whenMounted(quoteStart, show);
+    });
+  }
+
+  // A quoted comment's line label links to its quote: in a rendered document,
+  // in code view and in a story chapter. A resolved comment has no quote
+  // drawn, and a drifted one's quote is gone from the file. The comments
+  // panel's copy of the card keeps a plain label (scrollToCommentRef covers
+  // it, and the panel is not where the quote is).
+  function linkLineRefToQuote(card, comment, filePath) {
+    const file = getFileByPath(filePath);
+    if (!comment.quote || comment.resolved || comment.drifted || comment.scope === 'file') return;
+    if (!file) return;
+    const label = card.querySelector('.comment-line-ref');
+    if (!label) return;
+    label.tabIndex = 0;
+    label.setAttribute('role', 'link');
+    label.title = 'Go to the quoted text';
+  }
+
+  // An outdated comment's line is not in the view, so neither is its quote.
+  function unlinkLineRef(card) {
+    const label = card.querySelector('.comment-line-ref[role="link"]');
+    if (!label) return;
+    label.removeAttribute('tabindex');
+    label.removeAttribute('role');
+    label.removeAttribute('title');
+  }
+
+  // ===== Comment Links =====
+  // A comment's link is the page URL with the comment id as the fragment
+  // (#c_1a2b3c, #r_… for a review-level comment, #web-3 for one pulled from
+  // crit-web). The browser never sends the fragment to the server, so the
+  // link keeps whatever host the reviewer used: localhost, tailscale serve,
+  // --public-url.
+  function commentLinkURL(commentId) {
+    return location.href.split('#')[0] + '#' + encodeURIComponent(commentId);
+  }
+
+  // Go to the comment (or reply) a link names. Returns false when no loaded
+  // comment has that id, so the caller can treat the fragment as a heading
+  // instead. The id is looked up rather than matched by format: comments
+  // pulled from crit-web or a forge carry other id shapes.
+  function goToLinkedComment(id) {
+    if (!findCommentTarget(id)) return false;
+    jumpToCommentId(id);
+    return true;
+  }
+
+  function copyWithTextarea(text) {
+    const previous = document.activeElement;
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    try {
+      ta.select();
+      if (!document.execCommand('copy')) throw new Error('copy failed');
+    } finally {
+      ta.remove();
+      if (previous && previous.focus) previous.focus({ preventScroll: true });
+    }
+  }
+
+  // navigator.clipboard needs a secure context. A plain-http tailnet address
+  // (crit --host 100.x.y.z) is not one, so fall back to execCommand there,
+  // and also when the clipboard API refuses (permission, unfocused page).
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).catch(function() { copyWithTextarea(text); });
+    }
+    return new Promise(function(resolve) {
+      copyWithTextarea(text);
+      resolve();
+    });
+  }
+
+  function setCommentLinkButtonState(btn, copied) {
+    const label = copied ? 'Link copied' : 'Copy link to comment';
+    btn.classList.toggle('comment-link-copied', copied);
+    btn.innerHTML = copied ? ICON_CHECK_SMALL : ICON_LINK;
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+  }
+
+  function createCommentLinkButton(commentId) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'comment-link-btn';
+    setCommentLinkButtonState(btn, false);
+    btn.addEventListener('click', function(e) {
+      e.stopPropagation();
+      // The address bar shows the link too, so it is there to copy by hand
+      // when the clipboard is unavailable.
+      history.replaceState(null, '', '#' + encodeURIComponent(commentId));
+      copyText(commentLinkURL(commentId)).then(function() {
+        setCommentLinkButtonState(btn, true);
+        setTimeout(function() { setCommentLinkButtonState(btn, false); }, 1500);
+      }).catch(function() { return; });
+    });
+    return btn;
+  }
+
+  // A markdown link to a comment inside a comment body ([see](#c_1a2b3c))
+  // jumps in-page. Handled here rather than by hashchange so clicking the
+  // same link twice still scrolls. A comment-ref chip inside the link has
+  // already handled the click.
+  document.addEventListener('click', function(e) {
+    if (e.defaultPrevented) return;
+    const a = e.target.closest && e.target.closest('.comment-body a[href^="#"]');
+    if (!a) return;
+    let id;
+    try { id = decodeURIComponent(a.getAttribute('href').slice(1)); } catch { return; }
+    if (!goToLinkedComment(id)) return;
+    e.preventDefault();
+    history.replaceState(null, '', '#' + encodeURIComponent(id));
   });
 
   // ===== Attachment Image Src Rewrite =====
@@ -242,15 +489,17 @@
       return self.renderToken(tokens, idx, options);
     };
   })();
+  // Remote images in comments become click-to-load placeholders
+  // (crit-remote-images.js); the page CSP blocks them otherwise.
   const renderCommentMarkdown = commentMd.render.bind(commentMd);
   commentMd.render = function(src, env) {
     src = window.crit.commentHtml.normalizeCommentMarkdown(src);
-    return window.crit.commentHtml.sanitize(renderCommentMarkdown(src, env));
+    return window.crit.remoteImages.rewriteHtml(window.crit.commentHtml.sanitize(renderCommentMarkdown(src, env)));
   };
   const renderInlineCommentMarkdown = commentMd.renderInline.bind(commentMd);
   commentMd.renderInline = function(src, env) {
     src = window.crit.commentHtml.normalizeCommentMarkdown(src);
-    return window.crit.commentHtml.sanitize(renderInlineCommentMarkdown(src, env));
+    return window.crit.remoteImages.rewriteHtml(window.crit.commentHtml.sanitize(renderInlineCommentMarkdown(src, env)));
   };
 
   // ===== Document Markdown Renderer =====
@@ -352,7 +601,7 @@
   // (window.crit.share). The controller is created in init() once /api/config
   // resolves, and stored here so other code can call reveal()/closeModal().
   let shareCtl = null;
-  let promptTrustConfig = { project_prompts_untrusted: false };
+  let promptChecks;
 
   let uiState = 'reviewing';
   let waitingOpenedAt = 0;
@@ -485,6 +734,7 @@
   const ICON_FILE = window.crit.icons.ICON_FILE;
   const ICON_COPY_PATH = window.crit.icons.ICON_COPY_PATH;
   const ICON_COPY_PATH_CHECK = window.crit.icons.ICON_COPY_PATH_CHECK;
+  const ICON_LINK = window.crit.icons.ICON_LINK;
 
   function formKey(form) {
     if (form.scope === 'review') return 'review:' + (form.editingId || 'new');
@@ -618,6 +868,7 @@
         oldPath: fi.old_path || '',
         status: fi.status,
         fileType: fi.file_type,
+        lang: fi.lang || '',
         content: '',
         previousContent: '',
         comments: (commentsByPath && commentsByPath[fi.path]) || [],
@@ -631,7 +882,7 @@
         deletions: fi.deletions || 0,
         lazy: true,
         generated: !!fi.generated,
-        fileHash: '',
+        fileHash: fi.file_hash || '',
       };
     });
 
@@ -680,6 +931,7 @@
         path: fi.path,
         status: fi.status,
         fileType: fi.file_type,
+        lang: fi.lang || '',
         content: '',
         previousContent: '',
         diffHunks: [],
@@ -723,6 +975,7 @@
       oldPath: fi.old_path || '',
       status: fi.status,
       fileType: fi.file_type,
+      lang: fi.lang || '',
       content: content,
       previousContent: diffRes.previous_content || '',
       diffHunks: diffRes.hunks || [],
@@ -928,14 +1181,22 @@
     });
   }
 
+  // Marks are saved per PR layer, so a focus change reloads them. Saves still
+  // in flight land first, or the reload would miss them, but a save that
+  // never answers must not hold up the reload. On failure the marks stay
+  // empty rather than keep another layer's: localStorage still restores this
+  // origin's marks.
   async function loadServerViewed() {
+    await Promise.race([viewedPersistChain, new Promise(function(resolve) { setTimeout(resolve, 3000); })]);
+    serverViewed = {};
+    serverViewedLoaded = false;
     try {
       const res = await fetch('/api/viewed');
       if (res.ok) {
         serverViewed = (await res.json()).files || {};
         serverViewedLoaded = true;
       }
-    } catch { /* localStorage still restores this origin's marks */ }
+    } catch { /* see above */ }
   }
 
   // Whether a saved mark still describes this file. Lazy files have no hash
@@ -955,17 +1216,27 @@
     updateTreeViewedState();
   }
 
+  // Reads a JSON object from localStorage, or {} when storage is blocked
+  // (some privacy modes throw on access) or the value is unreadable.
+  function readStoredObject(key) {
+    try {
+      const data = JSON.parse(localStorage.getItem(key) || '{}');
+      return data && typeof data === 'object' ? data : {};
+    } catch {
+      return {};
+    }
+  }
+
   function restoreViewedState() {
+    // Marks saved in the review file apply even when localStorage is blocked.
+    const local = readStoredObject(viewedStorageKey());
+    for (let i = 0; i < files.length; i++) {
+      const mark = serverViewed[files[i].path];
+      files[i].viewed = mark ? mark.viewed && viewedMarkIsCurrent(mark, files[i]) : !!local[files[i].path];
+      if (files[i].viewed) files[i].collapsed = true;
+    }
     try {
-      const data = JSON.parse(localStorage.getItem(viewedStorageKey()) || '{}');
-      for (let i = 0; i < files.length; i++) {
-        const mark = serverViewed[files[i].path];
-        files[i].viewed = mark ? mark.viewed && viewedMarkIsCurrent(mark, files[i]) : !!data[files[i].path];
-        if (files[i].viewed) files[i].collapsed = true;
-      }
-    } catch {}
-    try {
-      const data = JSON.parse(localStorage.getItem('crit-viewed-hunks-' + viewedIdentityHash()) || '{}');
+      const data = readStoredObject('crit-viewed-hunks-' + viewedIdentityHash());
       files.forEach(function(file) {
         if (Array.isArray(data[file.path])) file.viewedHunks = data[file.path];
         reconcileStoryViewed(file);
@@ -987,7 +1258,7 @@
     // state included).
     if (!pierreView) return;
     pierreView.setCollapsed(file, file.viewed ? true : file.collapsed);
-    critFind.filesChanged();
+    pierreFindLoadPending();
   }
 
   // Wraps crit.shared.waitForSession with the app.js-specific UI:
@@ -1058,8 +1329,14 @@
       if (h) document.documentElement.style.setProperty('--header-height', h.offsetHeight + 'px');
     }
     updateHeaderHeight();
-    // The header wraps to two rows when the window (or a larger scale) leaves too little width.
-    new ResizeObserver(updateHeaderHeight).observe(document.querySelector('.header'));
+    // The header can grow after load (branch info, story toggle, wrapping
+    // onto a second row on a phone), not only when the window resizes.
+    const headerEl = document.querySelector('.header');
+    if (headerEl && typeof ResizeObserver === 'function') {
+      new ResizeObserver(updateHeaderHeight).observe(headerEl);
+    } else {
+      window.addEventListener('resize', updateHeaderHeight);
+    }
 
     showFilesMessage('Loading...');
 
@@ -1125,13 +1402,9 @@
     });
     shareCtl.reveal();
 
-    promptTrustConfig = {
-      project_prompts_untrusted: !!configRes.project_prompts_untrusted,
-      project_prompt_sources: configRes.project_prompt_sources || [],
-      project_prompt_preview: configRes.project_prompt_preview || '',
-      project_prompt_content_hash: configRes.project_prompt_content_hash || '',
-    };
-    window.crit.shared.applyProjectPromptTrustUI(promptTrustConfig, document.getElementById('finishBtn'));
+    promptChecks = window.crit.shared.setupPromptChecks(configRes, function (cfg) {
+      window.crit.shared.applyProjectPromptTrustUI(cfg, document.getElementById('finishBtn'));
+    });
 
     // Update notifications (Crit release + stale integrations)
     pendingUpdates = [];
@@ -1217,6 +1490,14 @@
       });
       document.getElementById('branchContext').appendChild(headerCopyBtn);
     }
+    // Repo name in front of the branch (or file) so reviews of same-named
+    // branches in different repos can be told apart (#1251).
+    if (session.repo_name) {
+      const repoNameEl = document.getElementById('repoName');
+      repoNameEl.textContent = session.repo_name;
+      repoNameEl.title = session.cwd || session.repo_name;
+      repoNameEl.hidden = false;
+    }
 
     // PR overview panel toggle
     if (configRes.pr_url && configRes.pr_number) {
@@ -1278,17 +1559,19 @@
         session = corrected;
         reviewComments = corrected.review_comments || [];
       }
-      scopeToggle.querySelectorAll('.toggle-btn').forEach(function(b) {
-        b.classList.toggle('active', b.dataset.scope === diffScope);
-      });
+      updateScopePinIndicator();
 
       updateCompareAndCommitChrome();
     }
 
     updateHeaderRound();
-    setDocumentTitle(session.mode === 'git'
-      ? 'Crit — ' + (session.branch || 'review')
-      : 'Crit — ' + (session.files || []).map(f => f.path).join(', '));
+    setDocumentTitle(window.crit.formatReviewTitle({
+      git: session.mode === 'git',
+      repoName: session.repo_name,
+      label: session.mode === 'git'
+        ? session.branch
+        : (session.files || []).map(f => f.path).join(', '),
+    }));
 
     files = await loadAllFileData(session.files || [], currentFileDataScope());
     hiddenUnresolved = session.hidden_unresolved || 0;
@@ -1309,11 +1592,12 @@
     updateViewedCount();
     restoreDrafts();
     applyHideResolved();
-    scrollToHashHeading();
     // Story layer (opt-in). No-op when session.story is absent.
     applyStoryPresence();
+    // After the story layout is in place, so a comment link opens the
+    // chapter that holds the comment.
     hashJumpReady = true;
-    jumpToHashComment();
+    scrollToHashHeading();
     updateDiffModeToggle();
   }
 
@@ -1417,13 +1701,17 @@
     return stack.join('/');
   }
 
+  // Relative images load from /files/ next to the reviewed file. Remote ones
+  // become click-to-load placeholders (crit-remote-images.js) unless their
+  // host is in remote_images; the page CSP blocks them otherwise.
   function rewriteImageSrcs(html, filePath) {
-    return html.replace(/(<img\s[^>]*src=")([^"]+)(")/gi, function(match, pre, src, post) {
+    html = html.replace(/(<img\s[^>]*src=")([^"]+)(")/gi, function(match, pre, src, post) {
       if (/^https?:\/\/|^data:|^\//.test(src)) return match;
       // src comes from serialized HTML and is already escaped; the file path
       // is raw, and a quote in a folder name would end the attribute.
       return pre + '/files/' + resolveImagePath(escapeHtml(filePath || ''), src) + post;
     });
+    return window.crit.remoteImages.rewriteHtml(html);
   }
 
   // Pure rendering helpers live in crit-comment-card-helpers.js so live-mode
@@ -1531,7 +1819,7 @@
         const anyExpanded = files.some(function(f) { return !f.collapsed; });
         if (pierreViewActive() && pierreView) {
           pierreView.setAllCollapsed(files, anyExpanded);
-          critFind.filesChanged();
+          pierreFindLoadPending();
         } else {
           for (let i = 0; i < files.length; i++) {
             files[i].collapsed = anyExpanded;
@@ -2256,6 +2544,7 @@
       if (isHiddenResolved(c)) continue;
       const el = c.resolved ? createResolvedElement(c, filePath) : createCommentElement(c, filePath);
       el.classList.add('outdated-comment');
+      unlinkLineRef(el);
       const headerLeft = el.querySelector('.comment-header-left');
       if (headerLeft) {
         const badge = document.createElement('span');
@@ -2293,7 +2582,7 @@
     function toggle() {
       const refocus = document.activeElement === chevron;
       pierreView.setCollapsed(file, !file.collapsed);
-      critFind.filesChanged();
+      pierreFindLoadPending();
       header.classList.toggle('collapsed', !!file.collapsed);
       chevron.setAttribute('aria-expanded', String(!file.collapsed));
       if (refocus) keepChevronFocus(filePath);
@@ -2333,7 +2622,7 @@
     // loadSingleFile returns no comments, so the placeholder keeps its list.
     load: function(file, signal) {
       return loadSingleFile({
-        path: file.path, old_path: file.oldPath, status: file.status, file_type: file.fileType,
+        path: file.path, old_path: file.oldPath, status: file.status, file_type: file.fileType, lang: file.lang,
         additions: file.additions, deletions: file.deletions, generated: file.generated,
       }, currentFileDataScope(), signal).then(function(loaded) {
         if (!loaded || file.viewMode !== 'rendered-diff') return loaded;
@@ -2395,9 +2684,6 @@
             disposePierreView();
             renderAllFiles();
             if (storyActive()) renderStory();
-            // A find jump made while the workers were starting went to the
-            // old view; make it again in the new one.
-            critFind.revealCurrent();
           });
         },
       });
@@ -2430,6 +2716,9 @@
       // file's body; Pierre's estimate must include it or scroll positions
       // drift 1px per open file. The top border replaces the header's own.
       itemMetrics: { paddingTop: 0, paddingBottom: 1 },
+      // Load lazy files once there is something to find (not on an empty open).
+      onSearchStateChange: function(state) { if (state && state.text) pierreFindLoadPending(); },
+      onItemCollapsedChange: pierreFindOpenedFile,
       annotations: pierreAnnotationsFor,
       prepareHunks: pierrePreparedHunks,
       isDocumentView: function(file) { return pierreIsDocumentView(file) || !!pierrePlaceholderText(file); },
@@ -2457,7 +2746,6 @@
     if (pierreUnsubscribeTree) pierreUnsubscribeTree();
     let treeSyncQueued = false;
     pierreUnsubscribeTree = pierreView.viewer.subscribeToScroll(function() {
-      critFind.rowsChanged();
       rememberPierreReaderAnchor();
       if (treeSyncQueued) return;
       treeSyncQueued = true;
@@ -2686,23 +2974,78 @@
   // comment jump bumps it, so a running loop never scrolls the list back.
   // An element taller than the list is aligned by its top instead, so its
   // start (and the line just above a comment card) stays in view.
+  // Files that mount around the card are measured after it is placed, some
+  // only once their highlighting comes back from the worker pool. Pierre keeps
+  // the top of the viewport still while they resize, which pushes the card
+  // off-center. So the alignment only stops once the list has been quiet for
+  // a while with the card centered (or as close as the list allows).
+  const ALIGN_QUIET_MS = 300;
+  const ALIGN_MAX_MS = 2000;
+  // Any input from the reader ends the alignment, so it never pulls the list
+  // back against them. A key that navigates starts its own jump anyway, and
+  // pointerdown covers clicks and scrollbar drags.
+  const ALIGN_CANCEL_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+  const ALIGN_CANCEL_OPTIONS = { capture: true, passive: true };
+  // A newer alignment, file jump or comment jump bumps this, so a running
+  // loop stops instead of scrolling the list back.
   let pierreAlignSeq = 0;
   function scrollPierreElementIntoView(el, isCurrent) {
     const root = document.getElementById('filesContainer');
     if (!root || !el) return;
     const seq = ++pierreAlignSeq;
-    let frames = 0;
+    // A rebuild (scope, palette, SSE) does not supersede the jump, so check
+    // the card and view are still the ones this alignment started on.
+    const view = pierreView;
+    let cancelled = false;
+    const onInput = function() { cancelled = true; };
+    ALIGN_CANCEL_EVENTS.forEach(function(type) {
+      document.addEventListener(type, onInput, ALIGN_CANCEL_OPTIONS);
+    });
+    // Every exit removes the listeners, so none outlive the loop or the view.
+    const finish = function() {
+      ALIGN_CANCEL_EVENTS.forEach(function(type) {
+        document.removeEventListener(type, onInput, ALIGN_CANCEL_OPTIONS);
+      });
+    };
+    const startedAt = performance.now();
+    let quietSince = startedAt;
+    let lastLayout = '';
     (function align() {
-      if (seq !== pierreAlignSeq || (isCurrent && !isCurrent())) return;
+      if (seq !== pierreAlignSeq || (isCurrent && !isCurrent()) || cancelled) return finish();
+      if (!el.isConnected || view !== pierreView) return finish();
+      const now = performance.now();
       const rootRect = root.getBoundingClientRect();
       const elRect = el.getBoundingClientRect();
+      // getBoundingClientRect is in zoomed px under the interface scale.
       const cssPx = window.crit.shared.cssPx;
       const gap = Math.max(0, (root.clientHeight - cssPx(elRect.height)) / 2);
       const offset = cssPx(elRect.top - rootRect.top) - gap;
-      if (Math.abs(offset) < 2 || frames++ >= 12) return;
-      // Make each layout correction immediate instead of starting overlapping
-      // browser scroll animations during the bounded alignment loop.
-      root.scrollTo({ top: root.scrollTop + offset, behavior: 'instant' });
+      const maxTop = Math.max(0, root.scrollHeight - root.clientHeight);
+      const target = Math.min(maxTop, Math.max(0, root.scrollTop + offset));
+      const layout = root.scrollTop + ':' + root.scrollHeight + ':' + Math.round(elRect.top);
+      if (layout !== lastLayout) {
+        lastLayout = layout;
+        quietSince = now;
+      }
+      // Centered, or as close as the list can get (the top or end of it).
+      if (Math.abs(offset) < 2 || Math.abs(target - root.scrollTop) < 1) {
+        // The card now sits away from the file or line Pierre was asked to
+        // scroll to. Left pending, that target would be re-applied on the
+        // next render (e.g. the next click) and pull the card off-center.
+        if (view) view.releaseScroll();
+        if (now - quietSince >= ALIGN_QUIET_MS) return finish();
+      } else {
+        // Pierre's own pending scroll target is stale once the card is being
+        // aligned; left set, it would move the list back after each fix.
+        if (view) view.releaseScroll();
+        // Make each layout correction immediate instead of starting
+        // overlapping browser scroll animations during the alignment loop.
+        root.scrollTo({ top: target, behavior: 'instant' });
+      }
+      if (now - startedAt >= ALIGN_MAX_MS) {
+        if (view) view.releaseScroll();
+        return finish();
+      }
       requestAnimationFrame(align);
     })();
   }
@@ -2734,6 +3077,16 @@
       else {
         ignoreTreeObserverUntil = Date.now() + 400;
         updateTreeActive(filePath);
+      }
+      // A mounted card is centered directly. Asking Pierre to scroll too
+      // would race the alignment: Pierre applies its scroll a frame later,
+      // after the align loop saw the card in place and stopped, so repeat
+      // clicks on the same comment bounced between the file top and the card.
+      const mounted = card();
+      if (mounted) {
+        scrollPierreElementIntoView(mounted, isCurrent);
+        done(mounted);
+        return;
       }
       const scrolled = anchored
         ? pierreView.scrollToLine(filePath, comment.end_line, comment.side, 'center')
@@ -2810,108 +3163,125 @@
     return container;
   }
 
-  // ----- Find in diff (Cmd/Ctrl+F) -----
-  // Pierre only mounts rows near the viewport, so the browser's find misses
-  // the rest. crit-find.js searches the model and jumps with Pierre's scroll
-  // API. Rows match what Pierre shows: the prepared hunks for diffs, the
-  // whole file in files mode. Collapsed (and viewed) files, rendered
-  // documents and placeholders show no code rows and are skipped.
-  // Rows are cached per file while what they are built from is unchanged,
-  // so re-searching (as lazy files land) does not rebuild every file. Hunks
-  // are compared one by one: comment and small-gap expansion splice merged
-  // hunks into the same array.
-  const pierreFindRowCache = new WeakMap();
-  function pierreFindRows(file) {
-    if (!file || file.lazy || file.orphaned || file.collapsed) return [];
-    if (pierreIsDocumentView(file) || pierrePlaceholderText(file)) return [];
-    const fileView = pierreIsFileView(file);
-    const hunks = fileView ? [] : pierrePreparedHunks(file);
-    const cached = pierreFindRowCache.get(file);
-    if (cached && cached.fileView === fileView && cached.content === file.content &&
-        cached.hunks.length === hunks.length && cached.hunks.every(function(h, i) { return h === hunks[i]; })) {
-      return cached.rows;
-    }
-    const rows = fileView ? pierreFileFindRows(file) : pierreDiffFindRows(hunks);
-    pierreFindRowCache.set(file, { fileView: fileView, content: file.content, hunks: hunks.slice(), rows: rows });
-    return rows;
+  // ----- Find in the review list (Cmd/Ctrl+F) -----
+  // Pierre's CodeView search panel searches, highlights and steps through
+  // matches; it also opens collapsed files and hidden context when it lands
+  // on a match (pierreFindOpenedFile keeps Crit's state in step). Two gaps
+  // are Crit's:
+  // - Its Cmd/Ctrl+F only listens inside the CodeView, so the page opens
+  //   the panel. With nothing to search (only rendered documents, a plan
+  //   review), or settings or the diagram overlay up, Cmd+F is left to the
+  //   browser, as is a second press inside the panel. On macOS Ctrl+F is
+  //   left alone: it moves the caret in text fields.
+  // - It only searches text already in an item, and lazy files are blank
+  //   placeholders until loaded. While the panel is open they are loaded
+  //   one at a time; Pierre rescans each item as it updates.
+  function pierreFindActive() {
+    return !!pierreView && pierreViewActive() && !settingsPanelOpen &&
+      !document.querySelector('.diagram-overlay.active') &&
+      files.some(function(f) { return !f.orphaned && !pierreIsDocumentView(f) && !pierrePlaceholderText(f); });
   }
 
-  function pierreFileFindRows(file) {
-    const lines = (file.content || '').split('\n');
-    return lines.map(function(text, i) { return { side: '', line: i + 1, text: text }; });
+  function pierreFindOpen() {
+    return !!pierreView && pierreView.viewer.isSearchOpen();
   }
 
-  function pierreDiffFindRows(hunks) {
-    const rows = [];
-    for (let h = 0; h < hunks.length; h++) {
-      const lines = hunks[h].Lines || [];
-      for (let i = 0; i < lines.length; i++) {
-        const l = lines[i];
-        if (l.Type === 'del') rows.push({ side: 'old', line: l.OldNum, text: l.Content || '' });
-        else rows.push({ side: '', line: l.NewNum, text: l.Content || '' });
+  let pierreFindLoadRun = null;
+  function pierreFindLoadPending() {
+    if (pierreFindLoadRun || !pierreFindOpen()) return;
+    // One run per view: a rebuilt list starts its own (disposePierreView
+    // drops this one), and the loop stops when the view it loads into goes.
+    const view = pierreView;
+    const tried = new Set();
+    const step = function() {
+      const file = pierreView === view && pierreFindOpen() &&
+        files.find(function(f) { return f.lazy && !f.orphaned && !tried.has(f.path); });
+      if (!file) { if (pierreFindLoadRun && pierreView === view) pierreFindLoadRun = null; return null; }
+      tried.add(file.path);
+      return Promise.resolve(view.ensureLoaded(file.path)).catch(function() { return null; }).then(step);
+    };
+    pierreFindLoadRun = Promise.resolve().then(step);
+  }
+
+  function pierreFindOpenedFile(path, collapsed) {
+    const file = getFileByPath(path);
+    if (!file || !!file.collapsed === collapsed) return;
+    file.collapsed = collapsed;
+    renderFileByPath(path);
+  }
+
+  (function() {
+    const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+    document.addEventListener('keydown', function(e) {
+      // While search is open Pierre closes it on any Esc inside the
+      // CodeView and stops the event, so a comment form there could not
+      // cancel. Pierre skips events already marked handled: do that for
+      // text fields in the review list (the panel's own input shows up as
+      // the panel host here, so it is not one of them).
+      // An exact comment or reply ID in the find bar jumps to that comment,
+      // like `#id` does (Enter replaces the text search). The input sits in
+      // the panel's shadow root, so read it from the composed path.
+      if (e.key === 'Enter' && !e.shiftKey && pierreFindOpen()) {
+        const active = document.activeElement;
+        const input = e.composedPath ? e.composedPath()[0] : null;
+        const id = input && input.tagName === 'INPUT' && active && active.closest &&
+          active.closest('[data-search-panel-overlay]')
+          ? window.crit.commentCardHelpers.commentIdOf(input.value) : null;
+        if (id && findCommentTarget(id)) {
+          e.preventDefault();
+          e.stopPropagation();
+          pierreView.viewer.closeSearch();
+          jumpToCommentId(id);
+          return;
+        }
       }
-    }
-    return rows;
-  }
-
-  const critFind = window.crit.find.createFind({
-    // Story chapters are Pierre hosts too; only the review list is searched.
-    hostSelector: '#filesContainer diffs-container',
-    // Esc from here (or the page body) closes the bar.
-    scopeSelector: '#filesContainer',
-    files: function() { return files; },
-    linesFor: pierreFindRows,
-    // An exact comment or reply ID in the bar jumps like `#id` does.
-    jumpToId: function(id) {
-      if (!findCommentTarget(id)) return false;
-      jumpToCommentId(id);
-      return true;
-    },
-    // With only rendered documents (a plan review) there is nothing to
-    // search; leave Cmd+F to the browser.
-    isActive: function() {
-      // The diagram overlay (z-index 500) covers the bar (300).
-      return !!pierreView && pierreViewActive() && !settingsPanelOpen &&
-        !document.querySelector('.diagram-overlay.active') &&
-        files.some(function(f) { return !f.orphaned && !pierreIsDocumentView(f) && !pierrePlaceholderText(f); });
-    },
-    isPending: function(file) { return !!file.lazy && !file.collapsed; },
-    // Start from the file at the top of the list, like the browser's find
-    // starts from the viewport.
-    startFile: function() {
-      const viewer = pierreView && pierreView.viewer;
-      const paths = pierreView ? pierreView.renderedPaths() : [];
-      if (!viewer || paths.length === 0) return null;
-      const top = viewer.getScrollTop();
-      let topPath = paths[0];
-      for (let i = 0; i < paths.length; i++) {
-        if (viewer.getTopForItem(paths[i]) <= top + 60) topPath = paths[i];
+      if (e.key === 'Escape') {
+        const t = e.target;
+        const list = document.getElementById('filesContainer');
+        const textField = t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && /^(text|search|url|email|)$/.test(t.type || '')));
+        if (pierreFindOpen() && textField && list && list.contains(t)) e.preventDefault();
+        return;
       }
-      return topPath;
-    },
-    load: function(path) { return pierreView ? pierreView.ensureLoaded(path) : null; },
-    reveal: function(match, isCurrent) {
-      if (!pierreView) return null;
-      return pierreView.ensureLoaded(match.path).then(function() {
-        if (!pierreView || !isCurrent()) return null;
-        pinTreeActive(match.path);
-        return pierreView.scrollToLine(match.path, match.line, match.side, 'center');
-      });
-    },
-  });
+      const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (!mod || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'f' && !e.shiftKey) {
+        if (!pierreFindActive()) return;
+        const active = document.activeElement;
+        if (pierreFindOpen() && active && active.closest && active.closest('[data-search-panel-overlay]')) return;
+        e.preventDefault();
+        pierreView.viewer.openSearch();
+      } else if (key === 'g' && pierreFindOpen() && pierreFindActive()) {
+        // Pierre's find-again also only listens inside the CodeView.
+        e.preventDefault();
+        e.stopPropagation();
+        pierreView.viewer.navigateSearch(e.shiftKey ? 'previous' : 'next');
+      }
+    }, true);
+  })();
 
+  // The search panel and its match highlights take Crit's colours; the
+  // override variables are Pierre's documented hooks.
+  const PIERRE_FIND_CSS = ':host {' +
+    '--diffs-bg-search-match-override: var(--crit-find-bg);' +
+    '--diffs-bg-search-match-current-override: var(--crit-find-current-bg);' +
+    '--diffs-fg-search-match-current-override: var(--crit-find-current-fg);' +
+    '--diffs-widget-bg: var(--crit-bg-card);' +
+    '--diffs-widget-fg: var(--crit-fg-primary);' +
+    '--diffs-widget-border: var(--crit-border);' +
+    '}';
   // ----- Quote highlights inside Pierre (CSS Custom Highlight API) -----
   // Comments created from a text selection carry `quote` (+ quote_offset).
   // Pierre owns the code DOM (shadow roots, virtualized), so instead of
   // wrapping text in <mark> we register Ranges with CSS.highlights; the
   // ::highlight(crit-quote) rule is injected into Pierre via unsafeCSS.
-  const PIERRE_UNSAFE_CSS = window.crit.pierreDOM.unsafeCSS + window.crit.find.unsafeCSS;
+  const PIERRE_UNSAFE_CSS = window.crit.pierreDOM.unsafeCSS + PIERRE_FIND_CSS;
   const pierreDecorations = window.crit.pierreDOM.createDecorations();
 
   function pierreQuotedComments(file) {
     if (!file) return [];
     const quoted = (file.comments || []).filter(function(c) { return c.quote && !c.resolved && c.scope !== 'file'; })
-      .map(function(c) { return { start: c.start_line, end: c.end_line, side: c.side || '', quote: c.quote, offset: c.quote_offset }; })
+      .map(function(c) { return { id: c.id, start: c.start_line, end: c.end_line, side: c.side || '', quote: c.quote, offset: c.quote_offset }; })
       .concat(getFormsForFile(file.path).filter(function(f) { return f.quote && !f.editingId; })
         .map(function(f) { return { start: f.startLine, end: f.endLine, side: f.side || '', quote: f.quote, offset: f.quoteOffset }; }));
     return quoted;
@@ -2965,7 +3335,6 @@
   function onPierrePostRender(filePath, node, phase) {
     const host = window.crit.pierreDOM.hostFor(node);
     if (!host) return;
-    critFind.rowsChanged();
     if (phase === 'unmount') { pierreDecorations.unmount(host); return; }
     host.toggleAttribute('data-crit-file-view', session.mode === 'files' && pierreIsFileView(getFileByPath(filePath)));
     pierreDecorations.mount(host, filePath, pierreQuotedComments(getFileByPath(filePath)));
@@ -3112,6 +3481,7 @@
       container.parentNode.insertBefore(conversation, container);
     }
     if (pierreView) { pierreView.destroy(); pierreView = null; }
+    pierreFindLoadRun = null;
     // The next view creates its own ResizeObserver. Ours must be created after
     // it to run after Pierre's scroll fix, so drop it with the view.
     if (pierreDocumentResizeObserver) { pierreDocumentResizeObserver.disconnect(); pierreDocumentResizeObserver = null; }
@@ -3148,12 +3518,17 @@
     // setItems replaces every row. Pierre drops its scroll anchor when the
     // row it was holding is replaced, which throws the reader down the file.
     // Put the scroll back before the document is redrawn, so the line-number
-    // retarget only has to account for lines inserted above it.
-    if (savedScroll !== null) scroller.scrollTop = savedScroll;
+    // retarget only has to account for lines inserted above it. The reader
+    // anchor owns this scroll: drop any hold setFiles asked Pierre for, or
+    // Pierre applies it a frame later, on top of the retarget.
+    if (savedScroll !== null) {
+      view.viewer.cancelScroll();
+      scroller.scrollTop = savedScroll;
+    }
     files.forEach(function(f) { if (pierreIsDocumentView(f)) refreshPierreDocument(f.path); });
     rebuildNavList();
     applyHideResolved();
-    critFind.filesChanged();
+    pierreFindLoadPending();
   }
 
   // Re-publish one file after a comment/form change. Thread cards are
@@ -3166,7 +3541,7 @@
     for (let i = 0; i < file.comments.length; i++) keys.push(pierreThreadKey(file.comments[i].id));
     keys.push('outdated:' + filePath, 'placeholder:' + filePath);
     pierreView.refreshFile(file, keys);
-    critFind.filesChanged();
+    pierreFindLoadPending();
     // The document keeps its element; its contents (line comments, forms,
     // typed text via saveOpenFormContent) are rebuilt in place.
     refreshPierreDocument(filePath);
@@ -3954,6 +4329,7 @@
     html = processTaskLists(html);
     html = rewriteImageSrcs(html, file.path);
     contentEl.innerHTML = html;
+    window.crit.shared.applyAutoTextDirection(contentEl);
     lineBlockEl.appendChild(contentEl);
 
     frag.appendChild(lineBlockEl);
@@ -4255,7 +4631,10 @@
           if (renderedRow) {
             while (renderedRow.firstChild) {
               const cell = renderedRow.firstChild;
-              cell.className = buildContentClasses(block) + (cell.className ? ' ' + cell.className : '');
+              if (cell.nodeType === 1) {
+                cell.className = buildContentClasses(block) + (cell.className ? ' ' + cell.className : '');
+                window.crit.shared.applyAutoTextDirection(cell);
+              }
               lineBlockEl.appendChild(cell);
             }
           }
@@ -4267,6 +4646,7 @@
         html = processTaskLists(html);
         html = rewriteImageSrcs(html, file.path);
         content.innerHTML = html;
+        window.crit.shared.applyAutoTextDirection(content);
         lineBlockEl.appendChild(gutter);
         lineBlockEl.appendChild(content);
       }
@@ -4774,9 +5154,9 @@
   }
 
   // A new form can open below an existing thread; flash it once it is on
-  // screen so it is easy to spot (same animation as a comment-ref jump).
+  // screen so it is easy to spot (a softer accent pulse than a comment-ref jump).
   function flashNewCommentForm(formEl) {
-    if (formEl) restartFlash(formEl, 'comment-ref-flash');
+    if (formEl) restartFlash(formEl, 'comment-form-flash');
   }
 
   function openFileCommentForm(filePath) {
@@ -4838,7 +5218,8 @@
         textarea.selectionStart = textarea.selectionEnd = start + text.length;
         textarea.focus();
         textarea.dispatchEvent(new Event('input'));
-      }
+      },
+      onEdit: function(item) { openSettingsPanel('templates', { expand: item.index }); },
     });
 
     const saveTemplateBtn = document.createElement('button');
@@ -4846,7 +5227,7 @@
     saveTemplateBtn.textContent = '+ Template';
     saveTemplateBtn.addEventListener('click', function(e) {
       e.preventDefault();
-      showSaveTemplateDialog(textarea, templateBar);
+      openSettingsPanel('templates', { expand: 'new', text: textarea.value.trim() });
     });
 
     const suggestBtn = document.createElement('button');
@@ -4862,65 +5243,6 @@
 
     actions.insertBefore(leftGroup, actions.firstChild);
     form.insertBefore(templateBar, form.querySelector('textarea'));
-  }
-
-  function showSaveTemplateDialog(textarea, templateBar) {
-    const text = textarea.value.trim();
-    if (!text) {
-      textarea.focus();
-      return;
-    }
-    const overlay = document.createElement('div');
-    overlay.className = 'save-template-overlay active';
-
-    const dialog = document.createElement('div');
-    dialog.className = 'save-template-dialog';
-
-    const title = document.createElement('h3');
-    title.textContent = 'Save as template';
-    dialog.appendChild(title);
-
-    const desc = document.createElement('p');
-    desc.textContent = 'Edit the template text, then save.';
-    dialog.appendChild(desc);
-
-    const input = document.createElement('textarea');
-    input.className = 'save-template-input';
-    input.value = text;
-    input.rows = 3;
-    dialog.appendChild(input);
-
-    const btns = document.createElement('div');
-    btns.className = 'save-template-actions';
-
-    const cancelBtn = document.createElement('button');
-    cancelBtn.className = 'btn btn-sm';
-    cancelBtn.textContent = 'Cancel';
-    cancelBtn.addEventListener('click', function() { overlay.remove(); textarea.focus(); });
-
-    const saveBtn = document.createElement('button');
-    saveBtn.className = 'btn btn-sm btn-primary';
-    saveBtn.textContent = 'Save';
-    saveBtn.addEventListener('click', function() {
-      const val = input.value.trim();
-      if (!val) return;
-      templateBar._saveNew(val);
-      overlay.remove();
-      textarea.focus();
-    });
-
-    btns.appendChild(cancelBtn);
-    btns.appendChild(saveBtn);
-    dialog.appendChild(btns);
-
-    bindSubmitCancelKeys(input, function() { saveBtn.click(); }, function() { cancelBtn.click(); }, { stopPropagation: false });
-
-    overlay.appendChild(dialog);
-    overlay.addEventListener('click', function(e) {
-      if (e.target === overlay) { overlay.remove(); textarea.focus(); }
-    });
-    document.body.appendChild(overlay);
-    requestAnimationFrame(function() { input.focus(); input.select(); });
   }
 
   // ===== File Picker Autocomplete =====
@@ -5281,6 +5603,7 @@
 
     const textarea = document.createElement('textarea');
     textarea.placeholder = 'Leave a review comment... (Ctrl+Enter to submit, Escape to cancel)';
+    textarea.dir = 'auto';
     textarea.dataset.formKey = formObj.formKey;
     if (opts.initialBody) textarea.value = opts.initialBody;
 
@@ -5684,11 +6007,8 @@
   function buildCommentEnv(comment, filePath) {
     const env = {};
     const file = getFileByPath(filePath);
-    if (file && file.content && comment.start_line && comment.end_line && !comment.side) {
-      env.originalLines = comment.quote
-        ? comment.quote.split('\n')
-        : file.content.split('\n').slice(comment.start_line - 1, comment.end_line);
-    }
+    const originalLines = window.crit.commentCardHelpers.suggestionOriginalLines(comment, file && file.content);
+    if (originalLines) env.originalLines = originalLines;
     return env;
   }
 
@@ -5728,7 +6048,9 @@
       iconChevron: ICON_CHEVRON,
       linkifyDom: linkifyCommentRefsInDom,
     }, opts.deps || {});
-    return window.crit.commentCard.buildCommentCard(comment, filePath, merged);
+    const parts = window.crit.commentCard.buildCommentCard(comment, filePath, merged);
+    parts.actions.appendChild(createCommentLinkButton(comment.id));
+    return parts;
   }
 
   function createCommentElement(comment, filePath) {
@@ -5743,6 +6065,7 @@
       showLineRef: true,
       showReplyInput: true,
     });
+    linkLineRefToQuote(parts.card, comment, filePath);
 
     const editBtn = document.createElement('button');
     editBtn.title = 'Edit';
@@ -5834,6 +6157,7 @@
       replyBody.className = 'reply-body';
       replyBody.dataset.rawBody = reply.body;
       replyBody.innerHTML = commentMd.render(reply.body);
+      window.crit.shared.applyAutoTextDirection(replyBody);
       linkifyCommentRefsInDom(replyBody);
       replyEl.appendChild(replyBody);
 
@@ -6399,6 +6723,7 @@
       pendingNewDraft = existingNewTa.value;
     }
 
+    const focusedCtl = focusedCommitCtl();
     section.hidden = false;
     section.innerHTML = '';
 
@@ -6413,6 +6738,12 @@
 
     const collapsed = isReviewConversationCollapsed() && !reviewCommentFormActive;
     section.classList.toggle('collapsed', collapsed);
+
+    const commitCard = buildCommitContextCard();
+    if (commitCard) {
+      section.appendChild(commitCard);
+      restoreCommitCardFocus(commitCard, focusedCtl);
+    }
 
     // Header — chevron on the left, matching `.tree-folder` and `.comment-card`
     // collapse conventions elsewhere in the UI.
@@ -6578,6 +6909,7 @@
 
     const textarea = document.createElement('textarea');
     textarea.className = 'comment-textarea';
+    textarea.dir = 'auto';
     textarea.value = currentText;
     textarea.rows = 3;
     bodyEl.replaceWith(textarea);
@@ -6654,6 +6986,7 @@
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'reply-input';
+    input.dir = 'auto';
     input.placeholder = isPending ? 'Waiting for @' + agentName + '\u2026' : 'Write a reply\u2026';
     if (isPending) input.disabled = true;
     form.appendChild(input);
@@ -6661,6 +6994,7 @@
     // Expanded state elements (hidden initially)
     const textarea = document.createElement('textarea');
     textarea.className = 'reply-textarea';
+    textarea.dir = 'auto';
     textarea.placeholder = isPending ? 'Waiting for @' + agentName + '\u2026' : 'Write a reply\u2026';
     textarea.rows = 3;
     if (isPending) textarea.disabled = true;
@@ -6833,6 +7167,7 @@
       showLineRef: true,
       showReplyInput: true,
     });
+    linkLineRefToQuote(parts.card, comment, filePath);
 
     const unresolveBtn = document.createElement('button');
     unresolveBtn.className = 'resolve-btn resolve-btn--active';
@@ -7178,6 +7513,7 @@
         if (!pane) return;
         const card = pane.querySelector('.comment-card[data-comment-id="' + CSS.escape(commentId) + '"]');
         if (!card) return;
+        openStoryFileGroup(card);
         // The default `done` only highlights; a caller's `done` scrolls itself.
         if (done === flashCommentCard) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
         done(card);
@@ -7379,9 +7715,7 @@
         unresolvedComments += reviewComments.filter(function(c) { return !c.resolved; }).length;
         unresolvedComments += hiddenUnresolved;
         finishBtn.textContent = unresolvedComments === 0 ? 'Approve' : 'Finish Review';
-        if (!promptTrustConfig.project_prompts_untrusted) {
-          finishBtn.disabled = false;
-        }
+        finishBtn.disabled = false;
         finishBtn.classList.add('btn-primary');
         document.getElementById('waitingEdits').textContent = '';
         waitingOverlay.classList.remove('active');
@@ -7423,15 +7757,7 @@
   async function doFinishReview() {
     return await window.crit.shared.runFinishReview({
       dedup: finishDedup,
-      checkConsent: function () {
-        return window.crit.shared.ensureProjectPromptTrust(promptTrustConfig).then(function (ok) {
-          if (ok) {
-            window.crit.shared.applyProjectPromptTrustUI(promptTrustConfig, document.getElementById('finishBtn'));
-            if (uiState === 'reviewing') setUIState('reviewing');
-          }
-          return ok;
-        });
-      },
+      checkConsent: function () { return promptChecks.confirmTrust(); },
       onApproved: function () { waitingNotApproved = false; setUIState('waiting'); },
       onWaiting: function () { waitingNotApproved = true; setUIState('waiting'); },
       onError: function (err) {
@@ -8110,6 +8436,10 @@
 
   // Scroll the review list so `el` sits `offset` px below its top edge.
   function scrollReviewToElement(el, offset, behavior) {
+    // Pierre keeps a jump it was asked for (tree click, collapse) until it
+    // settles, and only wheel, pointer or key input cancels it; a scroll made
+    // here in the meantime would be undone on its next frame.
+    if (pierreView) pierreView.viewer.cancelScroll();
     const scroller = reviewScroller();
     const delta = el.getBoundingClientRect().top - reviewScrollerTop() - offset;
     if (scroller === window) window.scrollTo({ top: window.scrollY + delta, behavior: behavior });
@@ -8157,6 +8487,9 @@
   function scrollToHashHeading() {
     const hash = window.location.hash;
     if (!hash || hash === '#') return;
+    // A comment link (#c_…, #rp_…, or any loaded comment id) goes to the
+    // comment; anything else is looked up as a heading below.
+    if (hashJumpReady && jumpToHashComment()) return;
     const id = decodeURIComponent(hash.slice(1));
     // Ids and names in a document's raw HTML carry a user-content- prefix
     // (document-html.js), so #foo also finds the author's id="foo" or
@@ -8402,12 +8735,7 @@
     } else if (scopes.indexOf(diffScope) === -1) {
       diffScope = scopes.indexOf('branch') !== -1 ? 'branch' : 'all';
     }
-    const scopeToggle = document.getElementById('scopeToggle');
-    if (scopeToggle) {
-      scopeToggle.querySelectorAll('.toggle-btn').forEach(function(b) {
-        b.classList.toggle('active', b.dataset.scope === diffScope);
-      });
-    }
+    updateScopePinIndicator();
   }
 
   function compareTargetChromeVisible() {
@@ -8486,19 +8814,59 @@
       diffCommit = '';
     }
     updateScopePinIndicator();
+    refreshCommitContextCard();
   }
 
-  // Marks the scope toggle while a pinned commit overrides it. The hint goes
-  // on each button, since the browser shows the innermost element's title.
+  // Short label for a pinned ref: the commit's short sha, the virtual
+  // commit's message, or the compare-target label for anything else.
+  function commitPinRef(sha) {
+    const c = commitList.find(function(x) { return x.sha === sha; });
+    if (!c) return compareTargetChipLabel(sha);
+    return c.virtual ? c.message : c.short_sha;
+  }
+
+  const SCOPE_NAMES = { all: 'All', branch: 'Branch', staged: 'Staged', unstaged: 'Unstaged' };
+
+  // A pinned commit overrides the scope. The toggle recedes, a chip on its
+  // left names the pin, and the scope that comes back on unpin keeps a ghost
+  // outline instead of the active fill. The hint goes on each button, since
+  // the browser shows the innermost element's title.
   function updateScopePinIndicator() {
     if (!wtScopeToggleEl) return;
     const pinned = !!diffCommit;
     wtScopeToggleEl.classList.toggle('commit-pinned', pinned);
+    scopePinEl.hidden = !pinned;
+    const scopeName = SCOPE_NAMES[diffScope] || diffScope;
+    if (pinned) {
+      let kind;
+      let ref;
+      if (diffCommit === VIRTUAL_WORKING_COMMIT) {
+        const virtual = commitList.find(function(c) { return c.virtual; });
+        kind = '';
+        ref = virtual ? virtual.message : 'Working changes';
+      } else if (commitThrough) {
+        kind = 'Range';
+        ref = commitPinRef(commitFrom) + '\u2026' + commitPinRef(commitThrough);
+      } else {
+        kind = 'Commit';
+        ref = commitPinRef(commitFrom);
+      }
+      scopePinKindEl.textContent = kind;
+      scopePinRefEl.textContent = ref;
+      scopePinNoteEl.textContent = '. The scope is not applied while it is pinned; choosing a scope unpins it.';
+      scopePinLabelEl.title = 'The diff shows ' + (kind ? kind.toLowerCase() + ' ' : '') + ref + ' instead of a scope';
+      scopePinClearEl.setAttribute('aria-label', 'Unpin and show ' + scopeName + ' changes');
+      scopePinClearEl.title = 'Unpin (Esc) \u00b7 back to ' + scopeName;
+    }
     wtScopeToggleEl.querySelectorAll('.toggle-btn').forEach(function(b) {
+      const current = b.dataset.scope === diffScope;
+      b.classList.toggle('active', current && !pinned);
+      b.classList.toggle('remembered', current && pinned);
+      b.setAttribute('aria-pressed', String(current && !pinned));
       if (b.dataset.baseTitle === undefined) b.dataset.baseTitle = b.title || '';
-      b.title = pinned
-        ? b.dataset.baseTitle + ' (a commit is pinned; click to show this scope)'
-        : b.dataset.baseTitle;
+      b.title = pinned ? b.dataset.baseTitle + ' (unpins the commit)' : b.dataset.baseTitle;
+      if (pinned) b.setAttribute('aria-describedby', 'scopePinLabel');
+      else b.removeAttribute('aria-describedby');
     });
   }
 
@@ -8574,15 +8942,9 @@
       if (label) {
         if (commitFrom && !commitThrough) {
           const sel = commitList.find(function(c) { return c.sha === commitFrom; });
-          label.textContent = sel
-            ? (sel.virtual ? sel.message : (sel.short_sha + ' only'))
-            : compareTargetChipLabel(commitFrom) + ' only';
+          label.textContent = sel && sel.virtual ? sel.message : commitPinRef(commitFrom) + ' only';
         } else if (commitFrom && commitThrough) {
-          const a = commitList.find(function(c) { return c.sha === commitFrom; });
-          const b = commitList.find(function(c) { return c.sha === commitThrough; });
-          const aLabel = a ? (a.virtual ? a.message : a.short_sha) : compareTargetChipLabel(commitFrom);
-          const bLabel = b ? (b.virtual ? b.message : b.short_sha) : compareTargetChipLabel(commitThrough);
-          label.textContent = aLabel + ' \u2192 ' + bLabel;
+          label.textContent = commitPinRef(commitFrom) + ' \u2192 ' + commitPinRef(commitThrough);
         }
       }
     }
@@ -8607,11 +8969,215 @@
       return '<div class="' + cls + '" data-commit="' + c.sha + '" role="button" tabindex="0">'
         + fromPin + throughPin
         + '<span class="commit-picker-item-sha">' + escapeHtml(c.short_sha) + '</span>'
-        + '<span class="commit-picker-item-msg">' + escapeHtml(c.message.length > 40 ? c.message.slice(0, 40) + '\u2026' : c.message) + '</span>'
+        + '<span class="commit-picker-item-msg" title="' + escapeHtml(commitTooltip(c)) + '">' + escapeHtml(c.message) + '</span>'
         + virtualPill
         + time
         + '</div>';
     }).join('');
+    refreshCommitContextCard();
+  }
+
+  function commitTooltip(c) {
+    if (c.virtual) return c.message;
+    const lines = (c.body || '').split('\n').slice(0, 12);
+    return c.message + (lines.join('').trim() ? '\n\n' + lines.join('\n') : '');
+  }
+
+  // Index range [newest, oldest] in commitList for the pinned scope, or null
+  // when nothing real is pinned.
+  function pinnedCommitSpan() {
+    if (!commitFrom) return null;
+    const fromIdx = commitIndexForSha(commitFrom);
+    if (fromIdx < 0 || commitList[fromIdx].virtual) return null;
+    if (!commitThrough) return { newest: fromIdx, oldest: fromIdx };
+    const throughIdx = commitIndexForSha(commitThrough);
+    if (throughIdx < 0) return null;
+    return { newest: Math.min(fromIdx, throughIdx), oldest: Math.max(fromIdx, throughIdx) };
+  }
+
+  function realCommits() {
+    return commitList.filter(function(c) { return !c.virtual; });
+  }
+
+  // Step the single-commit pin to an older (-1) or newer (+1) commit. With a
+  // range pinned, lands on the range's oldest (next) or newest (previous)
+  // commit; with nothing pinned, starts the walk at the oldest commit.
+  function stepPinnedCommit(dir) {
+    const real = realCommits();
+    // One commit alone is the whole branch, so there is nothing to step to.
+    // Beside uncommitted changes it is a scope of its own, as in the picker.
+    if (real.length === 0 || (real.length === 1 && real.length === commitList.length)) return false;
+    const indexOf = function(sha) { return real.findIndex(function(c) { return c.sha === sha; }); };
+    const span = pinnedCommitSpan();
+    let next;
+    if (span && span.newest === span.oldest) {
+      next = indexOf(commitFrom) - dir; // list is newest first
+    } else if (span) {
+      next = indexOf(commitList[dir > 0 ? span.oldest : span.newest].sha);
+    } else {
+      next = real.length - 1;
+    }
+    if (next < 0 || next >= real.length) return false;
+    focusSingleCommit(real[next].sha);
+    return true;
+  }
+
+  // Which card control has focus, so a rebuild can put it back.
+  function focusedCommitCtl() {
+    const active = document.activeElement;
+    const ctl = active && active.closest && active.closest('.commit-context [data-commit-ctl]');
+    return ctl ? ctl.dataset.commitCtl : '';
+  }
+
+  function restoreCommitCardFocus(card, ctlName) {
+    if (!ctlName || !card) return;
+    let el = card.querySelector('[data-commit-ctl="' + ctlName + '"]');
+    if (el && el.disabled) el = card.querySelector('.commit-context-step:not(:disabled)');
+    if (!el) el = card.querySelector('[data-commit-ctl="sha"]');
+    if (el) el.focus();
+  }
+
+  function focusSingleCommit(sha) {
+    const focusedCtl = focusedCommitCtl();
+    const prev = diffCommit;
+    virtualCommitSelected = false;
+    commitFrom = sha;
+    commitThrough = '';
+    recomputeDiffCommit();
+    renderCommitPicker();
+    if (diffCommit === prev) return;
+    // The reload rebuilds the list and moves the review conversation, which
+    // drops focus; put it back on the same control once it settles.
+    reloadForScope().then(function() {
+      restoreCommitCardFocus(document.querySelector('#reviewConversation > .commit-context'), focusedCtl);
+    });
+  }
+
+  function buildCommitContextCard() {
+    if (!session || session.mode !== 'git' || !commitRangeChromeVisible()) return null;
+    const span = pinnedCommitSpan();
+    if (!span) return null;
+    const real = realCommits();
+    const card = document.createElement('section');
+    card.className = 'commit-context';
+    card.setAttribute('aria-label', 'Commit details');
+
+    if (span.newest === span.oldest) {
+      const c = commitList[span.newest];
+      const pos = real.findIndex(function(r) { return r.sha === c.sha; });
+      const number = real.length - pos; // 1 = oldest
+
+      const meta = document.createElement('div');
+      meta.className = 'commit-context-meta';
+
+      const nav = document.createElement('div');
+      nav.className = 'commit-context-nav';
+      const prevBtn = document.createElement('button');
+      prevBtn.type = 'button';
+      prevBtn.className = 'commit-context-step';
+      prevBtn.dataset.commitCtl = 'prev';
+      prevBtn.textContent = '\u2039';
+      prevBtn.title = 'Previous commit (,)';
+      prevBtn.setAttribute('aria-label', 'Previous commit');
+      prevBtn.disabled = pos >= real.length - 1;
+      prevBtn.addEventListener('click', function() { stepPinnedCommit(-1); });
+      const counter = document.createElement('span');
+      counter.className = 'commit-context-counter';
+      counter.textContent = 'Commit ' + number + ' of ' + real.length;
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'commit-context-step';
+      nextBtn.dataset.commitCtl = 'next';
+      nextBtn.textContent = '\u203a';
+      nextBtn.title = 'Next commit (.)';
+      nextBtn.setAttribute('aria-label', 'Next commit');
+      nextBtn.disabled = pos <= 0;
+      nextBtn.addEventListener('click', function() { stepPinnedCommit(1); });
+      nav.append(prevBtn, counter, nextBtn);
+      meta.appendChild(nav);
+
+      const sha = document.createElement('button');
+      sha.type = 'button';
+      sha.className = 'commit-context-sha';
+      sha.dataset.commitCtl = 'sha';
+      sha.textContent = c.short_sha;
+      sha.title = 'Copy full SHA';
+      sha.setAttribute('aria-label', 'Copy commit SHA ' + c.sha);
+      sha.addEventListener('click', function() {
+        navigator.clipboard.writeText(c.sha).then(function() {
+          sha.textContent = 'Copied';
+          setTimeout(function() { sha.textContent = c.short_sha; }, 1200);
+        }).catch(function() { sha.textContent = c.short_sha; });
+      });
+      meta.appendChild(sha);
+
+      const who = document.createElement('span');
+      who.className = 'commit-context-author';
+      who.textContent = (c.author || '') + (c.date ? ' \u00b7 ' + relativeTime(c.date) : '');
+      if (c.date) who.title = new Date(c.date).toLocaleString();
+      meta.appendChild(who);
+      card.appendChild(meta);
+
+      const title = document.createElement('h2');
+      title.className = 'commit-context-title';
+      title.textContent = c.message;
+      card.appendChild(title);
+
+      // jj and Sapling do not send bodies, so an empty one says nothing.
+      if (c.body) {
+        const body = document.createElement('div');
+        body.className = 'commit-context-body comment-body';
+        body.innerHTML = commentMd.render(c.body);
+        card.appendChild(body);
+      }
+      return card;
+    }
+
+    const count = span.oldest - span.newest + 1;
+    const meta = document.createElement('div');
+    meta.className = 'commit-context-meta';
+    const counter = document.createElement('span');
+    counter.className = 'commit-context-counter';
+    counter.textContent = count + ' commits \u00b7 ' + commitList[span.oldest].short_sha + ' \u2192 ' + commitList[span.newest].short_sha;
+    meta.appendChild(counter);
+    card.appendChild(meta);
+
+    const list = document.createElement('ol');
+    list.className = 'commit-context-list';
+    for (let i = span.oldest; i >= span.newest; i--) {
+      const c = commitList[i];
+      const li = document.createElement('li');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'commit-context-list-item';
+      btn.dataset.commitCtl = 'list';
+      btn.title = commitTooltip(c);
+      const shaEl = document.createElement('span');
+      shaEl.className = 'commit-context-list-sha';
+      shaEl.textContent = c.short_sha;
+      const msg = document.createElement('span');
+      msg.className = 'commit-context-list-msg';
+      msg.textContent = c.message;
+      btn.append(shaEl, msg);
+      btn.addEventListener('click', function() { focusSingleCommit(c.sha); });
+      li.appendChild(btn);
+      list.appendChild(li);
+    }
+    card.appendChild(list);
+    return card;
+  }
+
+  // Swap only the card so an open review-comment form is left alone.
+  function refreshCommitContextCard() {
+    const section = document.getElementById('reviewConversation');
+    if (!section || section.hidden) return;
+    const old = section.querySelector(':scope > .commit-context');
+    const focusedCtl = focusedCommitCtl();
+    const next = buildCommitContextCard();
+    if (old && next) old.replaceWith(next);
+    else if (old) old.remove();
+    else if (next) section.insertBefore(next, section.firstChild);
+    restoreCommitCardFocus(next, focusedCtl);
   }
 
   document.getElementById('commitDropdownBtn').addEventListener('click', function() {
@@ -8988,11 +9554,24 @@
     navCommentId = null;
     setSetting('diffScope', scope);
     clearCommitPins();
-    document.querySelectorAll('#scopeToggle .toggle-btn').forEach(function(b) {
-      b.classList.toggle('active', b.dataset.scope === scope);
-    });
     updateCompareAndCommitChrome();
     await reloadForScope();
+  });
+
+  // Unpinning from the chip (or Esc inside the toggle) returns to the scope
+  // the pin set aside, through the same path as clicking that scope.
+  function unpinToRememberedScope() {
+    const btn = document.querySelector('#scopeToggle .toggle-btn.remembered');
+    if (!btn || btn.disabled) return false;
+    btn.click();
+    btn.focus();
+    return true;
+  }
+  document.getElementById('scopePinClear').addEventListener('click', unpinToRememberedScope);
+  document.getElementById('scopeToggle').addEventListener('keydown', function(e) {
+    if (e.key !== 'Escape' || !diffCommit || !unpinToRememberedScope()) return;
+    e.preventDefault();
+    e.stopPropagation();
   });
 
   let reloadInFlight = null;
@@ -9006,19 +9585,26 @@
   // Story/Diff also changes the effective fetch/file-data scopes without
   // changing diffScope itself, so include those derived scopes in the key.
   let reloadInFlightKey = null;
-  async function reloadForScope() {
+  let reloadRequestVersion = 0;
+  function scopeReloadKey() {
     const diffFetchMode = ignoreWhitespace && !storyNeedsRawDiff() ? 'filtered' : 'raw';
-    const key = currentSessionFetchScope() + '\0' + currentFileDataScope() + '\0' + diffCommit + '\0' + diffFetchMode;
+    return currentSessionFetchScope() + '\0' + currentFileDataScope() + '\0' + diffCommit + '\0' + diffFetchMode;
+  }
+  async function reloadForScope() {
+    const key = scopeReloadKey();
     if (reloadInFlight && reloadInFlightKey === key) return reloadInFlight;
     if (reloadInFlight) {
       // Different inputs — chain after the in-flight reload finishes so we
       // don't tear down filesContainer mid-render. The previous reload's
       // finally clears reloadInFlight; we then re-enter reloadForScope().
+      reloadRequestVersion++;
+      showFilesMessage('Loading...');
       const prev = reloadInFlight;
       const chained = prev.then(function() { return reloadForScope(); }, function() { return reloadForScope(); });
       return chained;
     }
     reloadInFlightKey = key;
+    const requestVersion = ++reloadRequestVersion;
     reloadInFlight = (async function() {
       try {
         activeReplyForms.clear();
@@ -9037,6 +9623,7 @@
           sessionRes = await hydrateStoryIfMissing(sessionRes);
         }
         sessionRes = await hydrateFullSessionForStoryIfNeeded(sessionRes);
+        if (requestVersion !== reloadRequestVersion) return;
         session = sessionRes;
         reviewComments = sessionRes.review_comments || [];
 
@@ -9057,7 +9644,11 @@
           return;
         }
 
-        files = await loadAllFileData(session.files, currentFileDataScope());
+        const viewedLoad = loadServerViewed();
+        const loadedFiles = await loadAllFileData(session.files, currentFileDataScope());
+        await viewedLoad;
+        if (requestVersion !== reloadRequestVersion) return;
+        files = loadedFiles;
         hiddenUnresolved = session.hidden_unresolved || 0;
         files.sort(fileSortComparator);
         restoreViewedState();
@@ -9452,11 +10043,24 @@
           loadCodeFonts(cachedConfig);
         }
         renderShortcutsPane();
+        renderTemplatesPane();
       },
       onTabSwitch: function (tab) { settingsPanelTab = tab; },
-      onClose: function () { settingsPanelOpen = false; },
+      onClose: function () { settingsPanelOpen = false; refreshTemplateBars(); },
     });
     return settingsCtl;
+  }
+
+  // Settings may have reordered, edited or removed templates: redraw the
+  // template bars of the forms already on the page, Pierre's shadow roots too.
+  function refreshTemplateBars() {
+    const roots = [document].concat(Array.from(document.querySelectorAll('diffs-container'))
+      .map(function(host) { return host.shadowRoot; }).filter(Boolean));
+    roots.forEach(function(root) {
+      root.querySelectorAll('.comment-template-bar').forEach(function(bar) {
+        if (typeof bar._populate === 'function') bar._populate();
+      });
+    });
   }
 
   function loadCodeFonts(cfg) {
@@ -9479,11 +10083,13 @@
       if (codeFontsRequest === request) codeFontsRequest = null;
     });
   }
-  function openSettingsPanel(tab) {
+  // paneOptions reach the Comment templates tab: { expand: index | 'new', text }.
+  function openSettingsPanel(tab, paneOptions) {
     settingsPanelTab = tab || 'settings';
     settingsPanelOpen = true;
     const ctl = getSettingsCtl();
     if (ctl) ctl.open(settingsPanelTab);
+    if (paneOptions && settingsPanelTab === 'templates') renderTemplatesPane(paneOptions);
   }
 
   function applyHideResolved() {
@@ -9511,6 +10117,12 @@
       syncPendingUpdateButtons: syncPendingUpdateButtons,
       announceCopy: announceCopy,
       escape: escapeHtml,
+      selectionToolbar: window.crit.selectionToolbar,
+      commentTemplates: window.crit.commentTemplates,
+      openCommentTemplates: function () {
+        const ctl = getSettingsCtl();
+        if (ctl) ctl.switchTab('templates');
+      },
       themePalettes: window.crit.palettes,
       paletteDefaults: window.crit.themePalette.pair(loadSettings(), window.crit.palettes),
       onRendererSettingChange: async function(key, value) {
@@ -9561,7 +10173,17 @@
   function renderShortcutsPane() {
     const shared = window.crit && window.crit.settingsPanes;
     if (shared && shared.renderShortcutsPane) {
-      shared.renderShortcutsPane(document.getElementById('shortcutsPane'), { mode: 'code-review' });
+      shared.renderShortcutsPane(document.getElementById('shortcutsPane'), {
+        mode: 'code-review',
+        templates: window.crit.commentTemplates,
+      });
+    }
+  }
+
+  function renderTemplatesPane(options) {
+    const shared = window.crit && window.crit.settingsPanes;
+    if (shared && shared.renderTemplatesPane) {
+      shared.renderTemplatesPane(document.getElementById('templatesPane'), window.crit.commentTemplates, options);
     }
   }
 
@@ -9581,8 +10203,13 @@
   });
 
   document.addEventListener('keydown', function(e) {
-    const tag = document.activeElement.tagName;
-    if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || document.activeElement.isContentEditable) {
+    // Follow focus into shadow roots: Pierre's search input sits in one, and
+    // document.activeElement only names its host, so typed letters would
+    // fire shortcuts.
+    let focused = document.activeElement;
+    while (focused && focused.shadowRoot && focused.shadowRoot.activeElement) focused = focused.shadowRoot.activeElement;
+    const tag = focused ? focused.tagName : '';
+    if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || (focused && focused.isContentEditable)) {
       if (e.key === 'Escape' && activeForms.length > 0) {
         e.preventDefault();
         const ta = document.activeElement;
@@ -9607,6 +10234,7 @@
     if (settingsPanelOpen) return;
 
     const shortcutRegistry = window.crit && window.crit.shortcuts;
+    if (handleTemplateShortcut(e, shortcutRegistry)) return;
     const shortcutAction = shortcutRegistry ? shortcutRegistry.actionForEvent(e, 'code-review') : '';
     if (!shortcutAction && (e.metaKey || e.ctrlKey || e.altKey)) return;
     const interactive = e.target && e.target.closest && e.target.closest(
@@ -9807,6 +10435,11 @@
         navigateToChange(-1);
         break;
       }
+      case 'next_commit': case 'previous_commit': {
+        if (session.mode !== 'git' || storyActive() || !commitRangeChromeVisible()) break;
+        if (stepPinnedCommit(shortcutAction === 'next_commit' ? 1 : -1)) e.preventDefault();
+        break;
+      }
       case 'scope_all': case 'scope_branch': case 'scope_staged': case 'scope_unstaged': {
         if (session.mode !== 'git') break;
         const scopeMap = { scope_all: 'all', scope_branch: 'branch', scope_staged: 'staged', scope_unstaged: 'unstaged' };
@@ -9827,9 +10460,6 @@
       }
       case 'Escape': {
         e.preventDefault();
-        // The find bar is the top layer, unless the diagram overlay or the
-        // stack chip popover (their own Esc handlers run after this one) is.
-        if (!document.querySelector('.diagram-overlay.active') && !isStackChipOpen() && critFind.closeFromEscape(e)) break;
         if (reviewCommentFormActive) {
           if (confirmDiscardReviewCommentForm()) cancelReviewCommentForm();
         }
@@ -9866,23 +10496,27 @@
 
   // ===== Select-to-Comment helper =====
   // Selection alone never opens the form — copying text stays unhindered.
-  // The user presses `c` after selecting to comment on the selection.
-  // Returns true if a form was opened from an active selection.
-  function tryOpenFormFromSelection() {
-    const selection = window.getSelection();
+  // The user presses `c` after selecting, or clicks Comment on the selection
+  // toolbar, to comment on the selection.
+
+  // Resolves a selection into the form `c` would open, without touching the
+  // selection: { form, range } with openForm's arguments and a live Range
+  // over the selected text, or null when the selection is not commentable.
+  function resolveSelectionComment(selection) {
     // Code lines (Pierre shadow roots, list or story); otherwise the light
     // DOM path below (rendered markdown documents).
     const sel = window.crit.pierreDOM.pierreSelectionForComment(selection);
     if (sel) {
-      selection.removeAllRanges();
-      openForm({
-        filePath: sel.filePath, afterBlockIndex: null, startLine: sel.startLine, endLine: sel.endLine,
-        editingId: null, side: sel.side || undefined, quote: sel.quote, quoteOffset: sel.quoteOffset,
-      });
-      return true;
+      return {
+        range: sel.range,
+        form: {
+          filePath: sel.filePath, afterBlockIndex: null, startLine: sel.startLine, endLine: sel.endLine,
+          editingId: null, side: sel.side || undefined, quote: sel.quote, quoteOffset: sel.quoteOffset,
+        },
+      };
     }
     const range = getLineRangeFromSelection(selection);
-    if (!range) return false;
+    if (!range) return null;
 
     // Capture the selected text for the quote field.
     // If the selection covers the full text of the line range, skip the quote.
@@ -9894,22 +10528,29 @@
         // Strip diff gutter markers (+/-) from the start of each line
         selectedText = selectedText.replace(/^[+\-]/gm, '').trim();
 
+        // Blocks overlapping the line range, ordered by the first selected
+        // line they hold, then document order. One pass over the blocks: this
+        // runs on every mouse selection (selection toolbar), and plans can
+        // hold thousands of blocks.
+        const blocks = [];
+        document.querySelectorAll('.line-block[data-file-path]').forEach(function(el, index) {
+          if (el.dataset.filePath !== range.filePath) return;
+          const s = parseInt(el.dataset.startLine), endLn = parseInt(el.dataset.endLine);
+          if (s <= range.endLine && endLn >= range.startLine) {
+            blocks.push({ el: el, first: Math.max(s, range.startLine), index: index });
+          }
+        });
+        blocks.sort(function(a, b) { return a.first - b.first || a.index - b.index; });
         let fullText = '';
         const contentEls = [];
-        for (let ln = range.startLine; ln <= range.endLine; ln++) {
-          document.querySelectorAll('.line-block[data-file-path]').forEach(function(el) {
-            if (el.dataset.filePath !== range.filePath) return;
-            const s = parseInt(el.dataset.startLine), endLn = parseInt(el.dataset.endLine);
-            if (s <= ln && endLn >= ln) {
-              el.querySelectorAll('.line-content').forEach(function(content) {
-                if (contentEls.indexOf(content) === -1) {
-                  fullText += (fullText ? '\n' : '') + content.textContent.trim();
-                  contentEls.push(content);
-                }
-              });
+        blocks.forEach(function(block) {
+          block.el.querySelectorAll('.line-content').forEach(function(content) {
+            if (contentEls.indexOf(content) === -1) {
+              fullText += (fullText ? '\n' : '') + content.textContent.trim();
+              contentEls.push(content);
             }
           });
-        }
+        });
         // Prefer text clipped to side-filtered contentEls so unified del+add
         // selections don't pollute the quote with the opposite side.
         const clipped = selectedTextWithinElements(selection, contentEls);
@@ -9957,17 +10598,115 @@
       }
     } catch { /* quote is a nice-to-have, don't break form opening */ }
 
+    return {
+      range: selection.getRangeAt(0),
+      form: {
+        filePath: range.filePath,
+        afterBlockIndex: range.afterBlockIndex,
+        startLine: range.startLine,
+        endLine: range.endLine,
+        editingId: null,
+        quote: quote,
+        quoteOffset: quoteOffset
+      },
+    };
+  }
+
+  // Returns true if a form was opened from an active selection.
+  function tryOpenFormFromSelection() {
+    const selection = window.getSelection();
+    const resolved = resolveSelectionComment(selection);
+    if (!resolved) return false;
     selection.removeAllRanges();
-    openForm({
-      filePath: range.filePath,
-      afterBlockIndex: range.afterBlockIndex,
-      startLine: range.startLine,
-      endLine: range.endLine,
-      editingId: null,
-      quote: quote,
-      quoteOffset: quoteOffset
-    });
+    openForm(resolved.form);
     return true;
+  }
+
+  // ===== Selection toolbar =====
+  // A Comment button above a mouse selection that `c` could comment on, then
+  // one button per pinned comment template. It opens nothing by itself, so
+  // selecting to copy or to read stays as it was. Settings > Selection
+  // toolbar places it or turns it off.
+  function selectionToolbarPlacement() {
+    return getSetting('selectionToolbar', window.crit.selectionToolbar.DEFAULT_PLACEMENT);
+  }
+  // Off was a position before it became the "Enable selection toolbar" switch.
+  if (selectionToolbarPlacement() === 'off') {
+    setSetting('selectionToolbarEnabled', false);
+    setSetting('selectionToolbar', window.crit.selectionToolbar.DEFAULT_PLACEMENT);
+  }
+
+  // A pinned template comments the resolved selection in one click, as `c`
+  // then typing the template would. The key is the comment's own, so no open
+  // form or draft is touched.
+  async function submitPinnedTemplate(form, text) {
+    const created = await submitComment(text, Object.assign({}, form, { formKey: 'pinned:' + Date.now() }));
+    if (!created) window.crit.shared.showToast('Could not save the comment. Try again.', { kind: 'error' });
+  }
+
+  // A template's own shortcut comments the current selection with it, mouse
+  // or keyboard selection alike, as `c` opens the form there. Without a
+  // commentable selection the key goes on to crit's keymap.
+  function handleTemplateShortcut(e, registry) {
+    const templates = window.crit.commentTemplates;
+    if (!registry || !templates) return false;
+    const item = templates.findByShortcut(registry.eventToBinding(e));
+    if (!item) return false;
+    const selection = window.getSelection();
+    const resolved = selection ? resolveSelectionComment(selection) : null;
+    if (!resolved) return false;
+    e.preventDefault();
+    selection.removeAllRanges();
+    submitPinnedTemplate(resolved.form, item.text);
+    return true;
+  }
+
+  window.crit.selectionToolbar.create({
+    label: 'Comment',
+    ariaLabel: 'Comment on selection',
+    // The blue "+" of the line gutter: the same action, the same mark.
+    icon: '<span class="crit-selection-toolbar-add">+</span>',
+    shortcut: function() { return window.crit.shortcuts ? window.crit.shortcuts.getBinding('comment') : ''; },
+    topBoundary: selectionToolbarTopBoundary,
+    shadowRoots: function() {
+      return Array.from(document.querySelectorAll('diffs-container'))
+        .map(function(host) { return host.shadowRoot; }).filter(Boolean);
+    },
+    enabled: function() { return !settingsPanelOpen && getSetting('selectionToolbarEnabled', true) !== false; },
+    placement: selectionToolbarPlacement,
+    buttonStyle: function() { return getSetting('selectionToolbarButtonStyle', 'both'); },
+    showShortcuts: function() { return getSetting('selectionToolbarShortcuts', true) !== false; },
+    pinned: function() {
+      return getSetting('selectionToolbarTemplates', true) !== false ? window.crit.commentTemplates.getPinnedTemplates() : [];
+    },
+    resolve: function(selection) {
+      const resolved = resolveSelectionComment(selection);
+      return resolved && { range: resolved.range, data: resolved.form };
+    },
+    onComment: function(form) {
+      // The form resolved when the bar appeared: Pierre may have replaced the
+      // selected nodes since, but the lines and the quote still hold.
+      const selection = window.getSelection();
+      if (selection) selection.removeAllRanges();
+      openForm(form);
+    },
+    onPinned: function(form, item) {
+      const selection = window.getSelection();
+      if (selection) selection.removeAllRanges();
+      submitPinnedTemplate(form, item.text);
+    },
+  });
+
+  // Bottom of the chrome stuck to the top of the viewport (page header and a
+  // stuck file header), which the toolbar must not cover.
+  function selectionToolbarTopBoundary() {
+    const header = document.querySelector('.header');
+    let bottom = header ? header.getBoundingClientRect().bottom : 0;
+    document.querySelectorAll('.file-header').forEach(function(el) {
+      const rect = el.getBoundingClientRect();
+      if (rect.height > 0 && rect.top <= bottom + 1 && rect.bottom > bottom) bottom = rect.bottom;
+    });
+    return bottom;
   }
 
   // ===== Stack breadcrumb + working-tree pill =====
@@ -9989,6 +10728,12 @@
   const compareRailEl = document.getElementById('compareRail');
   const baseBranchArrowEl = document.getElementById('baseBranchArrow');
   const wtScopeToggleEl = document.getElementById('scopeToggle');
+  const scopePinEl = document.getElementById('scopePin');
+  const scopePinLabelEl = document.getElementById('scopePinLabel');
+  const scopePinKindEl = document.getElementById('scopePinKind');
+  const scopePinRefEl = document.getElementById('scopePinRef');
+  const scopePinNoteEl = document.getElementById('scopePinNote');
+  const scopePinClearEl = document.getElementById('scopePinClear');
 
   // Cached /api/picker.stack array. We only consume `stack` now — `other_prs`
   // and `branches` are intentionally unused. Refreshed on focus-changed SSE.
@@ -10784,6 +11529,7 @@
     clone.oldPath = file.oldPath;
     clone.status = file.status;
     clone.fileType = file.fileType;
+    clone.lang = file.lang;
     clone.content = file.content;
     clone.previousContent = file.previousContent;
     clone.comments = file.comments;
@@ -10814,6 +11560,7 @@
       old_path: file.oldPath,
       status: file.status,
       file_type: file.fileType,
+      lang: file.lang,
       additions: file.additions,
       deletions: file.deletions,
     }, currentFileDataScope()).then(function (loaded) {
@@ -11717,6 +12464,13 @@
     if (section.getBoundingClientRect().top < top) section.scrollIntoView({ behavior: 'instant' });
   }
 
+  // A file group marked viewed (or folded by hand) is collapsed. Jumping to
+  // a comment or line inside it opens it first, as the review list does.
+  function openStoryFileGroup(el) {
+    const section = el && el.closest('.crit-story-file-group');
+    if (section && !section.open) section.open = true;
+  }
+
   // toggle_viewed / toggle_collapse in a story chapter (no line focus
   // there): the file group under the mouse, else the one taking up most of
   // the pane. Clicking its Viewed checkbox or header runs the same handlers
@@ -11849,7 +12603,9 @@
                   const pane = document.getElementById('storyPane');
                   if (!pane) return;
                   const group = pane.querySelector('.crit-story-file-group[data-story-file="' + CSS.escape(anchor.filePath) + '"]');
-                  if (group) group.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  if (!group) return;
+                  openStoryFileGroup(group);
+                  group.scrollIntoView({ behavior: 'smooth', block: 'center' });
                 };
                 if (navigated) requestAnimationFrame(locateFile); else locateFile();
                 return Promise.resolve();
@@ -11862,6 +12618,7 @@
                 const pane = document.getElementById('storyPane');
                 if (!pane || !displayAnchor) return;
                 const group = pane.querySelector('.crit-story-file-group[data-story-file="' + CSS.escape(anchor.filePath) + '"]');
+                openStoryFileGroup(group);
                 const el = window.crit.pierreDOM.pierreLineElement(group, displayAnchor.line, displayAnchor.side) ||
                   (side !== 'old' ? pane.querySelector('.line-block[data-file-path="' + CSS.escape(anchor.filePath) + '"][data-end-line="' + anchor.endLine + '"]') : null);
                 if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });

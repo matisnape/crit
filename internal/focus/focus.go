@@ -266,6 +266,7 @@ func resolveFocusFromRange(rangeSpec string, remoteFiles bool, v vcs.VCS, repoRo
 	if err != nil {
 		return nil, err
 	}
+	headRef := ""
 	// In --remote mode, content reads come from the GitHub API; we can't
 	// prove the SHAs exist locally because we don't intend to use them.
 	if !remoteFiles && v != nil && repoRoot != "" {
@@ -285,12 +286,18 @@ func resolveFocusFromRange(rangeSpec string, remoteFiles bool, v vcs.VCS, repoRo
 		if err != nil {
 			return nil, fmt.Errorf("resolving head %q: %w", head, err)
 		}
+		// A head that isn't the commit it resolved to (or a prefix of it) is
+		// a ref such as HEAD or a branch: the session follows it each round.
+		if !strings.HasPrefix(headOID, strings.ToLower(head)) {
+			headRef = head
+		}
 		base, head = baseOID, headOID
 	}
 	return &Focus{
 		Kind:      FocusRange,
 		BaseSHA:   base,
 		HeadSHA:   head,
+		HeadRef:   headRef,
 		Label:     fmt.Sprintf("%s..%s", shortSHA(base), shortSHA(head)),
 		DiffScope: DiffScopeLayer,
 		IsStacked: false,
@@ -366,13 +373,7 @@ func ResolveCommentScope(override CommentFocusOverride, outputDir string) (Inher
 // must match either the running daemon's diff scope or the on-disk ActiveDiffScope.
 func resolveExplicitScope(daemon *Focus, outputDir string, want DiffScope, wantStr, errMsg string) (InheritedScope, error) {
 	if daemon != nil && daemon.Kind == FocusRange && daemon.DiffScope == want {
-		return InheritedScope{
-			HeadSHA:      daemon.HeadSHA,
-			BaseSHA:      daemon.BaseSHA,
-			Forge:        daemon.Forge,
-			ChangeNumber: daemon.ChangeNumber,
-			DiffScope:    wantStr,
-		}, nil
+		return session.ScopeFromFocus(*daemon, wantStr), nil
 	}
 	if cj, ok := loadCritJSONForOutputDir(outputDir); ok && cj.ActiveDiffScope == wantStr {
 		return InheritedScope{DiffScope: wantStr}, nil
@@ -385,13 +386,7 @@ func resolveExplicitScope(daemon *Focus, outputDir string, want DiffScope, wantS
 // InheritedScope when neither is available.
 func resolveAutoScope(daemon *Focus, outputDir string) InheritedScope {
 	if daemon != nil && daemon.Kind == FocusRange {
-		return InheritedScope{
-			HeadSHA:      daemon.HeadSHA,
-			BaseSHA:      daemon.BaseSHA,
-			Forge:        daemon.Forge,
-			ChangeNumber: daemon.ChangeNumber,
-			DiffScope:    string(daemon.DiffScope),
-		}
+		return session.ScopeFromFocus(*daemon, string(daemon.DiffScope))
 	}
 	if cj, ok := loadCritJSONForOutputDir(outputDir); ok && cj.ActiveDiffScope != "" {
 		fmt.Fprintf(os.Stderr,
