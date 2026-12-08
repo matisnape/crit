@@ -326,19 +326,23 @@ func LoadCritJSON(critPath string) (CritJSON, error) {
 		if err := json.Unmarshal(data, &cj); err != nil {
 			return cj, fmt.Errorf("invalid existing review file: %w", err)
 		}
+		// A daemon with no files yet (a fresh `crit --mr N --remote`) saves
+		// "files": null. Writers assign into Files, so never hand back nil.
+		if cj.Files == nil {
+			cj.Files = make(map[string]session.CritJSONFile)
+		}
 	} else if os.IsNotExist(err) {
 		branch := vcs.CurrentBranch()
-		cfg := config.LoadConfig(filepath.Dir(critPath))
-		base := cfg.BaseBranch
-		if base == "" {
-			base = vcs.DefaultBaseRef()
-		}
-		baseRef, _ := vcs.MergeBase(base)
 		// Record the directory so `crit resume` can restart this review's
 		// daemon here. Headless `crit comment` often creates the review file
 		// before any daemon runs, and this is the same cwd the review's
 		// identity was derived from.
 		cwd, _ := daemon.ResolvedCWD()
+		base := config.LoadProjectConfig(cwd).BaseBranch
+		if base == "" {
+			base = vcs.DefaultBaseRef()
+		}
+		baseRef, _ := vcs.MergeBase(base)
 		cj = CritJSON{
 			Branch:      branch,
 			BaseRef:     baseRef,

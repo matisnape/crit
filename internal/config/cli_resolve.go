@@ -1,9 +1,9 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 
 	"github.com/tomasz-tomczyk/crit/internal/vcs"
 )
@@ -19,19 +19,35 @@ func LoadConfigForCommands(configDir string) Config {
 	return cfg
 }
 
+// ProjectDir returns the directory that holds the project .crit.config.json:
+// the root of the repository (git, jj or Sapling) that contains the current
+// directory, or cwd when the current directory is not inside a repository.
+// The repository is detected from the process's current directory, so cwd
+// must be that directory. The daemon resolves its config the same way, so
+// client and daemon read the same project config from any subfolder.
+func ProjectDir(cwd string) string {
+	if v := vcs.DetectVCSQuiet(""); v != nil {
+		if root, err := v.RepoRoot(); err == nil && root != "" {
+			return root
+		}
+	}
+	return cwd
+}
+
+// LoadProjectConfig loads merged global and project config for cwd, reading
+// the project config from ProjectDir(cwd).
+func LoadProjectConfig(cwd string) Config {
+	return LoadConfigForCommands(ProjectDir(cwd))
+}
+
 // LoadCurrentConfig loads merged global and project config for the current
 // repository, falling back to the current directory outside a repository.
 func LoadCurrentConfig() (Config, error) {
-	configDir, err := os.Getwd()
+	cwd, err := os.Getwd()
 	if err != nil {
 		return Config{}, err
 	}
-	if v := vcs.DetectVCS(""); v != nil {
-		if root, rootErr := v.RepoRoot(); rootErr == nil {
-			configDir = root
-		}
-	}
-	return LoadConfigForCommands(configDir), nil
+	return LoadProjectConfig(cwd), nil
 }
 
 // ResolveOutputDir returns the explicit CLI/plan output when set, otherwise
@@ -43,15 +59,18 @@ func ResolveOutputDir(explicit string, cfg Config) string {
 	return cfg.Output
 }
 
-// ResolvePort returns the effective listen port (flag > env > config).
-func ResolvePort(flagPort, cfgPort int) int {
-	if flagPort != 0 {
+// ResolvePort returns the effective requested port or port range
+// (flag > env > config). An invalid CRIT_PORT is ignored with a warning.
+func ResolvePort(flagPort, cfgPort PortRange) PortRange {
+	if !flagPort.IsZero() {
 		return flagPort
 	}
 	if envPort := os.Getenv("CRIT_PORT"); envPort != "" {
-		if p, err := strconv.Atoi(envPort); err == nil {
+		p, err := ParsePortRange(envPort)
+		if err == nil {
 			return p
 		}
+		fmt.Fprintf(os.Stderr, "Warning: ignoring CRIT_PORT: %v\n", err)
 	}
 	return cfgPort
 }

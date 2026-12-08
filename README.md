@@ -19,6 +19,7 @@ Crit gives each type of output its own review UI. Point at the exact thing that'
 - `crit` finds your git changes and shows them as syntax-highlighted diffs.
 - `crit http://localhost:3000` proxies your running app and adds a review layer on top.
 - `crit landing.html` renders a static HTML file you can click and comment on.
+- `crit arch.excalidraw` opens an Excalidraw drawing on a canvas, with comments pinned to its shapes.
 
 Everything runs locally from a single binary.
 
@@ -78,7 +79,7 @@ Here's a 2-minute demo walkthrough of plan review and branch review:
 
 ## Usage
 
-The recommended way is to run the `/crit` command in your agent after any piece of work, whether it wrote a plan or changed code. You can also launch Crit yourself in a terminal and paste the prompt back to your agent when you finish.
+The recommended way is to run the `/crit` command in your agent after any piece of work, whether it wrote a plan or changed code. You can also launch Crit yourself in a terminal: when you finish, click Copy in the finish dialog and paste the prompt to your agent.
 
 ```bash
 crit                              # auto-detect changed files in your repo
@@ -86,6 +87,7 @@ crit plan.md                      # review a specific file
 crit plan.md api-spec.md          # review multiple files
 crit http://localhost:3000        # review a running dev server
 crit landing.html                 # review a static HTML file
+crit arch.excalidraw              # review an Excalidraw drawing
 ```
 
 In your agent chat, run `/crit` with any of the arguments above. Run it bare and the agent picks what to launch from the conversation.
@@ -136,6 +138,9 @@ crit live http://localhost:4000/dashboard --cdp-url http://127.0.0.1:9222
 ```
 
 Relative paths resolve from the repo root. Prefer a gitignored file under `.crit/` over committing `live_cookie` inline. Run `crit live --help` for all flags.
+Cookie forwarding is available only when Crit listens on loopback without
+`--public-url`; Crit refuses cookie options and their config keys when the live
+proxy may be exposed over the network.
 
 If Comment/Pin stays unavailable, or a framework needs local CSP / iframe
 tweaks, see the **[live mode guide](docs/live-mode.md)** (injection model,
@@ -148,7 +153,7 @@ crit stats                        # show lifetime review statistics
 crit cleanup                      # delete stale review files
 ```
 
-`crit resume` lists every review in `~/.crit/reviews`, newest first, with its branch or files, directory, age, and open comment count. Choosing one reconnects to its daemon, or restarts the daemon in the directory the review came from when it has stopped — so you can resume a review from anywhere. Pass `--list` to print the list instead, or a session ID to skip the picker.
+`crit resume` lists every review in the `reviews/` folder of Crit's state directory (`~/.local/state/crit`, or `~/.crit` on existing installs), newest first, with its branch or files, directory, age, and open comment count. Choosing one reconnects to its daemon, or restarts the daemon in the directory the review came from when it has stopped — so you can resume a review from anywhere. Pass `--list` to print the list instead, or a session ID to skip the picker.
 
 ## Features
 
@@ -187,6 +192,8 @@ crit comment --clear   # remove the review file
 ```
 
 Comments are appended to the review file (stored in `~/.crit/reviews/`) and created automatically if it doesn't exist. Run `crit status` to see active review session IDs and paths. If multiple sessions match the same directory and branch, select one with `--session <id>` on `crit comment`, `crit comments`, `crit share`, `crit push`, or `crit pull`; an unqualified command fails instead of guessing.
+
+`crit comment` prints the new comment's id (`Added comment c_1a2b3c on src/auth.go:42`). Write that id, or a link like `[see here](#c_1a2b3c)`, in another comment and the reviewer can click it to jump there. In the browser, the link icon on a comment copies a URL to it (`http://<host>/#c_1a2b3c`) that you can send to someone else who can reach the review, for example over Tailscale.
 
 ### Share for Async Review
 
@@ -230,7 +237,7 @@ crit auth status                   # list targets and identities
 crit auth logout --share-url https://crit.md
 ```
 
-`crit auth login` uses the OAuth Device Flow - it opens your browser, you confirm, and the CLI receives a token automatically. The token is stored in your global config (`~/.crit.config.json`).
+`crit auth login` uses the OAuth Device Flow - it opens your browser, you confirm, and the CLI receives a token automatically. The token is stored in your global config (`~/.config/crit/config.json`, or `~/.crit.config.json` on existing installs).
 
 ### GitHub PR and GitLab MR Sync
 
@@ -241,7 +248,9 @@ Crit auto-detects GitHub or GitLab from the repository remote. Set `"forge": "gi
 #### Open a remote change for review
 
 ```bash
+crit pr                                     # PR for the current branch (like gh)
 crit pr 42                                  # GitHub pull request
+crit mr                                     # MR for the current branch
 crit mr 42                                  # GitLab MR in the current project
 crit mr https://gitlab.com/group/sub/project/-/merge_requests/42
 crit review --mr 42 --remote                # read MR files via GitLab instead of local git
@@ -264,7 +273,10 @@ crit push --dry-run                            # preview without posting
 crit push --message "Round 2"                  # add a review summary
 crit push --event approve 42                   # approve
 crit push --event request-changes --forge gitlab 42
+crit push --commit "$HEAD_SHA" 42              # pin the review to the commit that was reviewed
 ```
+
+`--commit` pins the review to the commit you reviewed, so a push that lands mid-review can't receive your approval. In CI, pass the PR/MR head SHA: `${{ github.event.pull_request.head.sha }}` on GitHub Actions, `$CI_MERGE_REQUEST_SOURCE_BRANCH_SHA` in GitLab merged results pipelines (`$CI_COMMIT_SHA` in plain merge request pipelines). In a GitHub `pull_request` run, `HEAD` and `$GITHUB_SHA` are a synthetic merge commit that is not part of the PR. GitHub records the review, approval included, on the pinned commit; GitLab refuses `--event approve` unless the pin is still the MR head.
 
 #### Sync viewed files with GitHub
 
@@ -338,15 +350,16 @@ After the first agent interaction, the comment becomes a **live thread**:
 
 ### Everything else
 
-- **Per-branch review isolation.** Each branch gets its own review file — switch branches freely without losing comments. Review data lives in `~/.crit/reviews/`, not your repo.
+- **Per-branch review isolation.** Each branch gets its own review file — switch branches freely without losing comments. Review data lives in Crit's state directory (`~/.local/state/crit/reviews/`, or `~/.crit/reviews/` on existing installs), not your repo.
 - **Draft autosave.** Close your browser mid-review and pick up exactly where you left off.
 - **Vim keybindings.** `j`/`k` to navigate, `c` to comment, `Shift+F` to finish. `?` for the full reference.
 - **Concurrent reviews.** Each instance runs on its own port - review multiple plans at once.
 - **Syntax highlighting.** Code blocks are highlighted and split per-line, so you can comment on individual lines inside a fence.
-- **Diagrams and custom renderers.** Mermaid fences render as diagrams, and `.mermaid` / `.mmd` files get a Diagram / Source toggle. In a Mermaid file, click a diagram node to comment on the line that defines it. See the **[renderers guide](docs/renderers.md)**.
+- **Diagrams and custom renderers.** Mermaid fences render as diagrams, and `.mermaid` / `.mmd` files get a Diagram / Source toggle. In a Mermaid file, click a diagram node to comment on the line that defines it. Excalidraw scenes (`.excalidraw` / `.excalidraw.json` files and `excalidraw` fences) are drawn as Excalidraw draws them; in a scene file, click a shape, arrow or label to comment on its JSON object. `crit arch.excalidraw` opens a single scene on a canvas you can pan and zoom, with comments pinned to its shapes. See the **[renderers guide](docs/renderers.md)**.
 - **Live file watching.** Each new round loads the latest files. If a file under review changes during a round (in files and plan mode), Crit offers to reload the files in place, keeping your place and any comment you're writing. Comments move to their new lines at the next round, so until then one below an added or removed line can sit slightly off, as after a browser refresh.
 - **Paired UI and code themes.** Choose light and dark Shiki-based palettes in Settings; code, rendered markdown and review UI share their colours. System/Light/Dark selects the active palette. Preferences persist in a cookie across ports.
 - **Configurable code font.** Code-review Settings → Display → Code font lists coding/monospace fonts detected by the local Crit daemon, plus Default, System monospace, and a custom `font-family` fallback. Applies to code and diffs, and persists across sessions.
+- **Clipboard left alone.** Finish Review does not copy the prompt. When an agent started the review, the waiting `crit` process already hands the prompt to it. Otherwise use the Copy button in the finish dialog, or turn on Settings → Display → Copy prompt on finish to copy it every time.
 - **Local by default.** Server binds to `127.0.0.1`. Your files stay on your machine unless you explicitly share. Non-loopback listen hosts and `public_url` require `--allow-unauthenticated-network` (or `CRIT_ALLOW_UNAUTHENTICATED_NETWORK=1`) because Crit has no network authentication — prefer SSH forwarding, Tailscale Serve to loopback, or Docker `-p 127.0.0.1:…`.
 - **Collapsing generated files.** Honors `linguist-generated` in `.gitattributes` — matching files appear collapsed by default.
 - **No analytics or tracking.** Crit collects zero telemetry. No usage stats, no crash reports, no phone-home. If we ever add anonymous usage statistics in the future, they will be explicitly opt-in.
@@ -356,17 +369,54 @@ After the first agent interaction, the comment becomes a **live thread**:
 
 Crit supports persistent configuration via JSON files so you don't have to pass the same flags every time.
 
-| File                  | Scope   | Location                                         |
-| --------------------- | ------- | ------------------------------------------------ |
-| `~/.crit.config.json` | Global  | Applies to all projects                          |
-| `.crit.config.json`   | Project | Repo root (from `git rev-parse --show-toplevel`) |
+| File                         | Scope   | Location                                                                     |
+| ---------------------------- | ------- | ---------------------------------------------------------------------------- |
+| `~/.config/crit/config.json` | Global  | Applies to all projects (`~/.crit.config.json` on existing installs, below)  |
+| `.crit.config.json`          | Project | Repo root (from `git rev-parse --show-toplevel`)                             |
 
 Project config overrides global. CLI flags and env vars override both.
 
 ```bash
-crit config --generate > ~/.crit.config.json   # scaffold a starter config file
-crit config                                    # view resolved config (merged global + project)
+mkdir -p ~/.config/crit
+crit config --generate > ~/.config/crit/config.json   # fresh installs: scaffold a starter config file
+crit config                                           # view resolved config (merged global + project)
 ```
+
+Already have `~/.crit.config.json`? Run `crit migrate-xdg` rather than generating a second file: when both exist, `~/.config/crit/config.json` wins and the old file (with your `agent_cmd`, `share_targets` and login tokens) is ignored. See [Where Crit keeps its files](#where-crit-keeps-its-files).
+
+### Where Crit keeps its files
+
+Crit follows the [XDG Base Directory spec](https://specifications.freedesktop.org/basedir-spec/latest/): hand-written configuration and machine-local state live apart, so you can keep the first in a dotfiles repo and grant sandboxed agents access to the second alone.
+
+| What                                                        | Location                                                          | Legacy location                  |
+| ----------------------------------------------------------- | ----------------------------------------------------------------- | -------------------------------- |
+| Global config                                               | `$XDG_CONFIG_HOME/crit/config.json` (`~/.config/crit/config.json`) | `~/.crit.config.json`            |
+| Prompt templates, hook scripts, `custom.css`                | `$XDG_CONFIG_HOME/crit/{prompts,hooks,custom.css}`                 | `~/.crit/{prompts,hooks,custom.css}` |
+| Reviews, sessions, plans, `plan-sessions.json`, `stats.json`, exports | `$XDG_STATE_HOME/crit/` (`~/.local/state/crit/`)         | `~/.crit/`                       |
+
+The same defaults apply on macOS and Linux; a relative or empty `XDG_*` variable is ignored. On Windows the legacy locations stay the default unless the variables are set.
+
+Each path is resolved on its own:
+
+1. The XDG location, if it exists.
+2. Otherwise the legacy location, if it exists.
+3. Otherwise, for a file Crit is about to create: the legacy location when this is an existing install (`~/.crit/` or `~/.crit.config.json` exists), the XDG location on a fresh one.
+
+Existing installs therefore keep working unchanged, and a fresh install never creates `~/.crit`.
+
+If you set `XDG_CONFIG_HOME` or `XDG_STATE_HOME`, set them where your agents and their hooks can see them too (for example in `~/.profile` or your desktop session, not only in an interactive shell's rc file). A process that does not see them uses the default folders, so its reviews land somewhere else. `crit check` prints the config file and state folder in use, and names any other state folder that still holds crit data; `crit resume` and `crit cleanup` read all of them.
+
+The `output` key and `--output` flag still choose where reviews go.
+
+To move an existing install to the XDG folders, stop running reviews and run:
+
+```bash
+crit stop --all
+crit migrate-xdg --dry-run   # show what would move
+crit migrate-xdg
+```
+
+It moves `~/.crit.config.json` to `config.json`, and `prompts/`, `hooks/` and `custom.css` to the config folder. Everything else in `~/.crit/` goes to the state folder, and `~/.crit/` is removed once it is empty. It honours `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME`. Nothing is overwritten: if a target already exists, nothing moves and crit lists what to merge by hand. A relative link, or a `~/.crit` that is itself a link (a dotfiles setup), is left for you to move. Running it again is safe. When you start a review in a terminal on an existing install, crit reminds you about the command, at most once a week.
 
 ### Config keys
 
@@ -374,17 +424,18 @@ All keys are optional — omit any you don't need.
 
 | Key                    | Type     | Default                    | Description                                                                                                                                                                             |
 | ---------------------- | -------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `port`                 | int      | `0` (random)               | Port for the local server. `0` picks a random available port.                                                                                                                           |
+| `port`                 | int or string | `0` (random)          | Port for the local server. `0` picks a random available port. A range such as `"47800-47819"` uses the first free port in it (live mode needs two ports next to each other: the API and the proxy). |
 | `host`                 | string   | `"127.0.0.1"`              | Listen host (global/CLI/env only). Non-loopback values also require `--allow-unauthenticated-network` / `CRIT_ALLOW_UNAUTHENTICATED_NETWORK=1`. Prefer loopback + SSH/Tailscale/Docker host-loopback publish. |
 | `no_open`              | bool     | `false`                    | Don't auto-open the browser when starting a review.                                                                                                                                     |
 | `quiet`                | bool     | `false`                    | On success, suppress daemon connect/start lines, integration tips, and the session summary. Errors, `approved:`, and the finish prompt are unchanged. |
-| `output`               | string   | `~/.crit`                  | Crit data root for reviews. Reviews live in `<root>/reviews/<key>/` (same layout as the default). |
+| `output`               | string   | state dir (`~/.local/state/crit` or `~/.crit`) | Crit data root for reviews. Reviews live in `<root>/reviews/<key>/` (same layout as the default). |
 | `author`               | string   | VCS user name              | Author name shown on comments. Falls back to your configured VCS user name.                                                                                                            |
 | `forge`                | string   | `"auto"`                   | Remote review provider: `"auto"`, `"github"`, or `"gitlab"`. Auto-detection uses the repository remote; set this for ambiguous self-managed hosts. |
 | `gitlab_url`           | string   | `"https://gitlab.com"`     | GitLab base URL used for every MR operation. Set once for a self-managed instance; MR URL arguments must use the same host. |
 | `base_branch`          | string   | auto-detected              | Base branch to diff against (e.g. `"main"`, `"develop"`). Overrides auto-detection.                                                                                                     |
 | `ignore_patterns`      | string[] | `[".crit/"]` | File patterns to exclude from git-mode file lists. Global and project patterns are merged.                                                                                              |
 | `auto_viewed_patterns` | string[] | `[]`                       | File patterns auto-marked as viewed (collapsed) once when a review opens — e.g. `["*.lock", "generated/", "PLAN.md"]`. Manually un-marking a file keeps it open. Global and project patterns are merged. |
+| `languages`            | object   | `{}`                       | Review language per file pattern, for files Crit detects wrongly. A value is `"markdown"` (document view and document diff between rounds, e.g. `.qmd`, `.Rmd`), `"text"` (no highlighting), `"auto"` (Crit's own detection, to switch off a global rule in one project), or a grammar name (`"yaml"`, `"glimmer-ts"`) — e.g. `{"*.qmd": "markdown", "deploy/*.conf": "yaml"}`. Patterns use `ignore_patterns` syntax, relative to the repo root, case-insensitive. When several match a file, the most specific wins: an exact name or directory over a glob, then the longer pattern. Global and project maps are merged (project wins for the same pattern). An unknown language stops `crit` with an error listing close matches. |
 | `default_markdown_view` | string | `""` (diff in git mode) | Initial view for markdown files (Document/Diff toggle) in git mode: `"document"` opens them in document view, `"diff"` (or unset) keeps diff view. File mode is always document view. Project overrides global. |
 | `cleanup_on_approve`   | bool     | `true`                     | Automatically delete the review file when you approve with no unresolved comments. Set to `false` to preserve review history.                                                           |
 | `notify_on_round_ready`| bool     | `false`                    | Opt in to a desktop notification when a review round becomes ready for you (after the agent finishes addressing comments). On macOS, install [`terminal-notifier`](https://github.com/julienXX/terminal-notifier) (`brew install terminal-notifier`) so clicking the notification opens the review URL — without it, clicking falls back to AppleScript's `display notification`, which macOS attributes to Script Editor and activates that instead of your browser. |
@@ -436,12 +487,27 @@ These keys can only be set in `~/.crit.config.json` (global). Project-level `.cr
 | `plan_approve_mode`    | string   | unset                      | Claude Code permission mode after Crit approves an `ExitPlanMode` hook: `default`, `manual`, `acceptEdits`, `plan`, `auto`, `dontAsk`, or `bypassPermissions`. The update uses `destination: "session"`, so it lasts only for the current Claude Code session. See [Claude Code plan approval mode](integrations/README.md#claude-code-plan-approval-mode). |
 | `close_on_approve_after_ms` | int | unset (disabled)          | Auto-close the review tab this many milliseconds after you Approve with no unresolved comments. Unset means no auto-close (current behavior); negative values are treated as unset. A Cancel button during the countdown skips the close for that approval. |
 | `stale_review_days`    | int      | `14`                       | Delete reviews untouched for this many days in the background sweep that runs when a review starts. Unset or non-positive values use the default. `crit cleanup --days N` is unaffected. |
+| `remote_images`        | string[] | `[]`                       | Hosts whose remote (http/https) images load without a click: `"img.shields.io"`, `"*.githubusercontent.com"` (subdomains only), or `"*"` for any host. See [Remote images](#remote-images). |
+
+### Remote images
+
+Reviewed files and comments can be written by an agent, so Crit does not load images from other hosts on its own: a remote image URL can carry data to whoever runs that host, even when the agent itself has no network access. Each remote image shows as a placeholder with the image's host; click it to load that image. The review page's Content-Security-Policy blocks remote images and media, so this holds for every way an image can get onto the page, including raw HTML and diagrams.
+
+To load images from hosts you trust without clicking, list them in `remote_images` in `~/.crit.config.json`:
+
+```json
+{ "remote_images": ["img.shields.io", "*.githubusercontent.com"] }
+```
+
+`remote_images` is global-only: a project's `.crit.config.json` cannot set it, because an agent can write that file. The same policy applies to `~/.crit/custom.css`: it can load fonts from Google Fonts and images from `remote_images` hosts, or use `data:` URLs.
+
+This covers the review page itself. The HTML file shown by `crit preview` and the pages of your dev server in live mode are not covered: they run with their own content and headers.
 
 ### CLI flags
 
 | Flag            | Short | Equivalent config key | Description                            |
 | --------------- | ----- | --------------------- | -------------------------------------- |
-| `--port`        | `-p`  | `port`                | Port to listen on                      |
+| `--port`        | `-p`  | `port`                | Port or range (`47800-47819`) to listen on |
 | `--host`        |       | `host`                | Listen host (default `127.0.0.1`)      |
 | `--public-url`  |       | `public_url`          | Advertised review URL (listen unchanged) |
 | `--allow-unauthenticated-network` | | — | Required with non-loopback `--host` or any `--public-url` |
@@ -481,7 +547,7 @@ crit --no-ignore
 
 ### Custom styles
 
-To restyle Crit with your own CSS, create `~/.crit/custom.css`. Every Crit page (reviews, live mode and the theme preview) loads it after Crit's own styles, reading it fresh each time, so edit the file and reload the tab to see changes. If the file can't be read, Crit logs why and uses its own styles. In review and live mode, Settings → Configuration shows whether the file exists and its path, and Settings → Display has a "Use custom CSS" switch to turn it off without deleting it.
+To restyle Crit with your own CSS, create `~/.config/crit/custom.css` (`~/.crit/custom.css` on existing installs; see [Where Crit keeps its files](#where-crit-keeps-its-files)). Every Crit page (reviews, live mode and the theme preview) loads it after Crit's own styles, reading it fresh each time, so edit the file and reload the tab to see changes. If the file can't be read, Crit logs why and uses its own styles. In review and live mode, Settings → Configuration shows whether the file exists and its path, and Settings → Display has a "Use custom CSS" switch to turn it off without deleting it.
 
 Crit marks the page with the mode in use, `data-crit-mode="light"` or `"dark"` (also when following the system setting), so you can keep everything for one mode in one block. Override theme variables and nest element rules inside it:
 
@@ -510,7 +576,7 @@ Code diffs are drawn inside shadow roots, which page CSS cannot reach with selec
 
 | Variable                    | Description                                       |
 | --------------------------- | ------------------------------------------------- |
-| `CRIT_PORT`                 | Default port for the local server                 |
+| `CRIT_PORT`                 | Default port or range (`47800-47819`) for the local server |
 | `CRIT_HOST`                 | Listen host (default `127.0.0.1`)                 |
 | `CRIT_PUBLIC_URL`           | Advertised review URL (e.g. tailscale serve)      |
 | `CRIT_ALLOW_UNAUTHENTICATED_NETWORK` | Allow non-loopback host / public_url (`1`/`true`/`yes`/`on`) |
@@ -572,3 +638,6 @@ Crit embeds the following open-source libraries:
 - [@pierre/diffs](https://github.com/pierrecomputer/pierre): Diff and code rendering
 - [Shiki](https://github.com/shikijs/shiki): Syntax highlighting and code themes
 - [Mermaid](https://github.com/mermaid-js/mermaid): Diagram rendering
+- [Rough.js](https://github.com/pshihn/rough): Hand-drawn shapes in Excalidraw scenes
+- [perfect-freehand](https://github.com/steveruizok/perfect-freehand) and [points-on-curve](https://github.com/pshihn/bezier-points): Freehand strokes in Excalidraw scenes
+- [Excalidraw](https://github.com/excalidraw/excalidraw): Fonts and laser-pointer stroke geometry for Excalidraw scenes

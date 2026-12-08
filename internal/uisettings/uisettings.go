@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/tomasz-tomczyk/crit/internal/userdirs"
 	webassets "github.com/tomasz-tomczyk/crit/web"
 )
 
@@ -55,7 +56,7 @@ const maxCodeFontLength = 256
 func IsSetting(key string) bool {
 	_, enum := enums[key]
 	return enum || bools[key] || key == "lightPalette" || key == "darkPalette" || key == "codeFont" || key == "shortcuts" ||
-		key == "templates" || key == "scale"
+		key == "templates" || key == "templateMeta" || key == "scale"
 }
 
 // Validate reports why value is not acceptable for key, or nil.
@@ -79,6 +80,8 @@ func Validate(key string, value any) error {
 		return validateShortcuts(value)
 	case key == "templates":
 		return validateTemplates(value)
+	case key == "templateMeta":
+		return validateTemplateMeta(value)
 	case key == "scale":
 		if f, ok := value.(float64); !ok || !slices.Contains(scales, f) {
 			return fmt.Errorf("scale: %s is not one of 75, 80, 90, 100, 110, 125", describe(value))
@@ -133,6 +136,24 @@ func validateTemplates(value any) error {
 	return nil
 }
 
+// maxTemplateMetaBytes caps the stored template metadata (title, emoji,
+// shortcut, display and pin per template). Mirrors nothing client-side: the
+// page only ever writes entries for templates that exist.
+const maxTemplateMetaBytes = 256 * 1024
+
+// validateTemplateMeta accepts the saved template metadata: an object, at most
+// maxTemplateMetaBytes once encoded.
+func validateTemplateMeta(value any) error {
+	if _, ok := value.(map[string]any); !ok {
+		return fmt.Errorf("templateMeta: %s is not an object", describe(value))
+	}
+	b, err := json.Marshal(value)
+	if err != nil || len(b) > maxTemplateMetaBytes {
+		return fmt.Errorf("templateMeta: larger than %d bytes", maxTemplateMetaBytes)
+	}
+	return nil
+}
+
 func describe(v any) string {
 	b, _ := json.Marshal(v)
 	if len(b) > 60 {
@@ -168,14 +189,15 @@ var paletteTypes = sync.OnceValue(func() map[string]string {
 	return out
 })
 
-// Path returns ~/.crit/ui-settings.json, resolved on every call so a test's
-// temp HOME takes effect.
+// Path returns ui-settings.json in crit's state directory ($XDG_STATE_HOME/crit
+// or the legacy ~/.crit), resolved on every call so a test's temp HOME takes
+// effect.
 func Path() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("finding home directory: %w", err)
 	}
-	return filepath.Join(home, ".crit", "ui-settings.json"), nil
+	return filepath.Join(userdirs.StateDir(home), "ui-settings.json"), nil
 }
 
 // Load reads the file. Unreadable JSON, unknown keys and invalid values are

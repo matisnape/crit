@@ -38,6 +38,9 @@ func (s *Session) scheduleWrite() {
 // critJSONPath returns the review identity path. In v4 the identity is a
 // folder containing review.json and snapshots.json — see ReviewPathsFor.
 func (s *Session) critJSONPath() string {
+	if s.Ephemeral {
+		return ""
+	}
 	if s.OutputDir != "" {
 		return filepath.Join(s.OutputDir, ".crit")
 	}
@@ -296,7 +299,8 @@ func mergeFileSnapshotIntoCritJSON(cj *CritJSON, fs writeFileSnapshot, deleted m
 func critJSONIsEmpty(cj CritJSON) bool {
 	return len(cj.Files) == 0 && len(cj.ReviewComments) == 0 &&
 		cj.ShareURL == "" && cj.ShareBaseURL == "" && cj.DeleteToken == "" && cj.ShareScope == "" &&
-		cj.Story == nil && len(cj.PendingRemoteDeletes) == 0 && len(cj.ViewedFiles) == 0
+		cj.Story == nil && len(cj.PendingRemoteDeletes) == 0 && len(cj.ViewedFiles) == 0 &&
+		len(cj.ChangeViewedFiles) == 0
 }
 
 // WriteFiles writes the review file to disk.

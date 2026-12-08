@@ -157,6 +157,12 @@ func shareFileEntries(files []ShareFile) []map[string]any {
 		if f.Encoding != "" {
 			entry["encoding"] = f.Encoding
 		}
+		if f.Lang != "" {
+			entry["lang"] = f.Lang
+		}
+		if f.FileType != "" {
+			entry["file_type"] = f.FileType
+		}
 		entries[i] = entry
 	}
 	return entries
@@ -369,6 +375,16 @@ func LoadCliArgsFromReviewFile(critPath string) []string {
 	if err := json.Unmarshal(data, &cj); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: failed to load cli_args from review file: %v\n", err)
 		return nil
+	}
+	// A range/PR/MR review records its focus key ("range:<base>..<head>") so
+	// `crit --session` can restore it. That is not a runnable crit argument,
+	// and crit-web shows cli_args as a command to run, so it is not shared.
+	if len(cj.CliArgs) == 1 {
+		for _, prefix := range []string{"range:", "pr:", "mr:"} {
+			if strings.HasPrefix(cj.CliArgs[0], prefix) {
+				return nil
+			}
+		}
 	}
 	return cj.CliArgs
 }
@@ -1264,7 +1280,7 @@ func checkProxyAuthCLIAllowed(command string) error {
 
 Your crit-web instance is behind an SSO reverse proxy. Terminal commands cannot authenticate there — use Crit's browser interface instead
 
-proxy_auth is set in ~/.crit.config.json (global config only)`, command)
+proxy_auth is set in the global crit config (global config only)`, command)
 }
 
 // loadShareConfig loads the merged config.Config from the current directory context.

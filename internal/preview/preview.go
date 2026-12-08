@@ -12,6 +12,7 @@ import (
 	"github.com/tomasz-tomczyk/crit/internal/clicmd"
 	"github.com/tomasz-tomczyk/crit/internal/config"
 	"github.com/tomasz-tomczyk/crit/internal/daemon"
+	"github.com/tomasz-tomczyk/crit/internal/session"
 )
 
 // PreviewSessionKey returns the session key for preview mode.
@@ -23,13 +24,14 @@ func PreviewSessionKey(cwd, absPath string) string {
 	return hex.EncodeToString(h.Sum(nil))[:12]
 }
 
-// LooksLikePreviewArgs returns true when args is a single .html/.htm file path.
+// LooksLikePreviewArgs returns true when args is a single .html/.htm file
+// path, or a single Excalidraw scene (previewed as a canvas page).
 func LooksLikePreviewArgs(args []string) bool {
 	if len(args) != 1 {
 		return false
 	}
 	ext := filepath.Ext(args[0])
-	if ext != ".html" && ext != ".htm" {
+	if ext != ".html" && ext != ".htm" && !session.IsExcalidrawScene(args[0]) {
 		return false
 	}
 	info, err := os.Stat(args[0])
@@ -59,8 +61,9 @@ func connectToPreviewDaemon(key string, noOpen bool, openCmd string, quiet bool)
 func RunPreview(args []string) {
 	fs := flag.NewFlagSet("preview", flag.ExitOnError)
 	noOpen := fs.Bool("no-open", false, "Don't auto-open browser")
-	port := fs.Int("port", 0, "Port to listen on")
-	fs.IntVar(port, "p", 0, "Port (shorthand)")
+	var port config.PortRange
+	fs.Var(&port, "port", "Port or port range (first-last) to listen on")
+	fs.Var(&port, "p", "Port or port range (shorthand)")
 	host := fs.String("host", "", "Host to listen on")
 	publicURL := fs.String("public-url", "", "Advertised base URL (overrides CRIT_PUBLIC_URL)")
 	allowUnauthNet := fs.Bool(config.AllowUnauthenticatedNetworkFlag, false, "Allow non-loopback listen or public_url without authentication")
@@ -89,12 +92,12 @@ func RunPreview(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	cfg := config.LoadConfig(cwd)
+	cfg := config.LoadProjectConfig(cwd)
 	noOpenResolved := *noOpen || cfg.NoOpen
 	quietResolved := *quiet || cfg.Quiet
 
 	if rawPath == "" {
-		fmt.Fprintln(os.Stderr, "Usage: crit preview <file.html>")
+		fmt.Fprintln(os.Stderr, "Usage: crit preview <file.html|file.excalidraw>")
 		os.Exit(1)
 	}
 
@@ -115,7 +118,7 @@ func RunPreview(args []string) {
 		return
 	}
 
-	daemonArgs := buildPreviewStartArgs(absPath, *port, *host, *publicURL, *allowUnauthNet || config.EnvAllowsUnauthenticatedNetwork(), noOpenResolved, quietResolved, *shareURL, cfg)
+	daemonArgs := buildPreviewStartArgs(absPath, port, *host, *publicURL, *allowUnauthNet || config.EnvAllowsUnauthenticatedNetwork(), noOpenResolved, quietResolved, *shareURL, cfg)
 	entry, err := daemon.StartDaemon(key, daemonArgs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: could not start preview daemon: %v\n", err)
@@ -134,7 +137,7 @@ func RunPreview(args []string) {
 	daemon.RunReviewClient(entry, key, quietResolved)
 }
 
-func buildPreviewStartArgs(absPath string, port int, host, publicURL string, allowUnauthNet, noOpen, quiet bool, shareURL string, cfg config.Config) []string {
+func buildPreviewStartArgs(absPath string, port config.PortRange, host, publicURL string, allowUnauthNet, noOpen, quiet bool, shareURL string, cfg config.Config) []string {
 	daemonArgs := []string{"--preview-file", absPath}
 	return daemon.AppendCommonDaemonFlags(daemonArgs, daemon.CommonDaemonFlags{
 		Port:                        config.ResolvePort(port, cfg.Port),

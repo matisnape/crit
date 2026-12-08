@@ -112,6 +112,9 @@ async function closeSettings(page: Page) {
 
 test.beforeEach(() => {
   home = tempDir('crit-ui-settings-home-');
+  // An existing ~/.crit keeps crit on the legacy layout (state under ~/.crit);
+  // a bare home would put it under ~/.local/state/crit.
+  fs.mkdirSync(path.join(home, '.crit'));
   settingsPath = path.join(home, '.crit', 'ui-settings.json');
 });
 
@@ -322,11 +325,20 @@ async function templateChips(page: Page) {
   return page.locator('.comment-form .template-chip-label');
 }
 
+// Upstream's first use pins 👍 Accepted and 👎 Rejected; a read adds them in
+// memory only (the file stays untouched), the first change stores them.
+const DEFAULT_CHIPS = ['Accepted', 'Rejected'];
+
+// Saved and deleted through the templates module, as the Settings tab does.
 async function saveTemplate(page: Page, text: string) {
-  await page.locator('.comment-form textarea').fill(text);
-  await page.locator('.comment-form-actions button', { hasText: '+ Template' }).click();
-  await page.locator('.save-template-overlay button', { hasText: 'Save' }).click();
-  await expect(page.locator('.save-template-overlay')).toBeHidden();
+  await page.evaluate((t) => (window as any).crit.commentTemplates.addTemplate(t), text);
+}
+
+async function deleteTemplate(page: Page, text: string) {
+  await page.evaluate((t) => {
+    const api = (window as any).crit.commentTemplates;
+    api.removeTemplate(api.getTemplates().indexOf(t));
+  }, text);
 }
 
 test('CRIT-06.1 a template saved in one review is offered by another review on another port and host', async ({ browser }) => {
@@ -336,12 +348,13 @@ test('CRIT-06.1 a template saved in one review is offered by another review on a
   const pageA = await ctx.newPage();
   await openReview(pageA, `http://localhost:${a.port}/`);
   await templateChips(pageA);
+  expect(stored()).toBeNull(); // opening the form wrote nothing
   await saveTemplate(pageA, 'Needs a test for this');
-  await expect.poll(() => stored()).toEqual({ templates: ['Needs a test for this'] });
+  await expect.poll(() => stored()?.templates).toEqual([...DEFAULT_CHIPS, 'Needs a test for this']);
 
   const pageB = await ctx.newPage();
   await openReview(pageB, `http://127.0.0.1:${b.port}/`);
-  await expect(await templateChips(pageB)).toHaveText(['Needs a test for this']);
+  await expect(await templateChips(pageB)).toHaveText([...DEFAULT_CHIPS, 'Needs a test for this']);
   await ctx.close();
 });
 
@@ -353,7 +366,7 @@ test('CRIT-06.2 the first load imports the templates of an old crit-templates co
   await ctx.addCookies([{ name: 'crit-templates', value: encodeURIComponent(JSON.stringify(old)), url: `http://localhost:${a.port}` }]);
   const page = await ctx.newPage();
   await openReview(page, `http://localhost:${a.port}/`);
-  await expect(await templateChips(page)).toHaveText(old);
+  await expect(await templateChips(page)).toHaveText([...DEFAULT_CHIPS, ...old]);
   expect(stored()).toEqual({ templates: old });
   const before = fs.readFileSync(settingsPath, 'utf8');
 
@@ -361,7 +374,7 @@ test('CRIT-06.2 the first load imports the templates of an old crit-templates co
   await ctx.addCookies([{ name: 'crit-templates', value: encodeURIComponent(JSON.stringify(['From another host'])), url: `http://127.0.0.1:${b.port}` }]);
   const other = await ctx.newPage();
   await openReview(other, `http://127.0.0.1:${b.port}/`);
-  await expect(await templateChips(other)).toHaveText(old);
+  await expect(await templateChips(other)).toHaveText([...DEFAULT_CHIPS, ...old]);
   expect(fs.readFileSync(settingsPath, 'utf8')).toBe(before);
   await ctx.close();
 });
@@ -376,20 +389,20 @@ test('CRIT-06.3 a template deleted in one review is gone from another after a re
   const pageB = await ctx.newPage();
   await openReview(pageA, `http://localhost:${a.port}/`);
   await openReview(pageB, `http://127.0.0.1:${b.port}/`);
-  await expect(await templateChips(pageB)).toHaveText(['Fix typo', 'LGTM', 'Needs a test']);
+  await expect(await templateChips(pageB)).toHaveText([...DEFAULT_CHIPS, 'Fix typo', 'LGTM', 'Needs a test']);
 
   const chipsA = await templateChips(pageA);
-  await pageA.locator('.comment-form .template-chip', { hasText: 'LGTM' }).locator('.template-chip-delete').click();
-  await expect(chipsA).toHaveText(['Fix typo', 'Needs a test']);
-  await expect.poll(() => stored()).toEqual({ templates: ['Fix typo', 'Needs a test'] });
+  await deleteTemplate(pageA, 'LGTM');
+  await expect(chipsA).toHaveText([...DEFAULT_CHIPS, 'Fix typo', 'Needs a test']);
+  await expect.poll(() => stored()?.templates).toEqual(['Fix typo', 'Needs a test', ...DEFAULT_CHIPS]);
 
   await pageB.reload();
   await expect(pageB.locator('[data-line], .line-block').first()).toBeVisible();
-  await expect(await templateChips(pageB)).toHaveText(['Fix typo', 'Needs a test']);
+  await expect(await templateChips(pageB)).toHaveText([...DEFAULT_CHIPS, 'Fix typo', 'Needs a test']);
   await ctx.close();
 });
 
-test('CRIT-06.4 an unreadable templates entry offers no templates and keeps every other setting', async ({ page }) => {
+test('CRIT-06.4 an unreadable templates entry offers only the defaults and keeps every other setting', async ({ page }) => {
   fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
   // The templates value is a broken JSON string, not a list.
   fs.writeFileSync(settingsPath, JSON.stringify({ theme: 'dark', width: 'wide', templates: '["Fix typo",' }));
@@ -403,8 +416,7 @@ test('CRIT-06.4 an unreadable templates entry offers no templates and keeps ever
   await openReview(page, `http://localhost:${r.port}/`);
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(page.locator('html')).toHaveAttribute('data-width', 'wide');
-  await expect(await templateChips(page)).toHaveCount(0);
-  await expect(page.locator('.comment-form .comment-template-bar')).toBeHidden();
+  await expect(await templateChips(page)).toHaveText(DEFAULT_CHIPS);
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });

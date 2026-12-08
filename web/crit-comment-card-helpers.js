@@ -118,6 +118,14 @@
     return parts;
   }
 
+  // commentIdOf — the comment or reply ID (c_/r_/rp_) a whole query string
+  // names, with an optional leading '#', or null. Used by the find bar to jump
+  // to a comment instead of searching for the text.
+  function commentIdOf(query) {
+    var m = /^#?((?:c|r|rp)_[a-f0-9]{6,})$/.exec(String(query).trim());
+    return m ? m[1] : null;
+  }
+
   // linkifyCommentRefs — turn existing comment IDs in el's text into
   // <a class="comment-ref" href="#id"> links. Skips code, pre and links.
   function linkifyCommentRefs(el, exists) {
@@ -145,6 +153,19 @@
     });
   }
 
+  // suggestionOriginalLines — the lines a ```suggestion fence replaces.
+  // Prefer the quote, then the anchor (the lines' text when the comment was
+  // made), and only then the current file: once the agent applies the
+  // suggestion, the file holds the new text (#1258). Undefined for comments
+  // that are not on new-side lines.
+  function suggestionOriginalLines(comment, fileContent) {
+    if (!comment || !comment.start_line || !comment.end_line || comment.side) return undefined;
+    if (comment.quote) return comment.quote.split('\n');
+    if (comment.anchor) return comment.anchor.split('\n');
+    if (!fileContent) return undefined;
+    return fileContent.split('\n').slice(comment.start_line - 1, comment.end_line);
+  }
+
   // Standard class strings. These are deliberately simple constants so that
   // both renderers stay in sync if we tweak them later. Adding a class here
   // does NOT make every existing card pick it up — call sites still need to
@@ -160,12 +181,14 @@
     escapeHtml: escapeHtml,
     chipLabel: chipLabel,
     splitCommentRefs: splitCommentRefs,
+    commentIdOf: commentIdOf,
     linkifyCommentRefs: linkifyCommentRefs,
     relativeTime: relativeTime,
     formatTime: formatTime,
     formatFullTime: formatFullTime,
     formKeyFor: formKeyFor,
     authorColorIndex: authorColorIndex,
+    suggestionOriginalLines: suggestionOriginalLines,
     AUTHOR_COLOR_COUNT: AUTHOR_COLOR_COUNT,
     BTN_CLASS: BTN_CLASS,
     BTN_SM_CLASS: BTN_SM_CLASS,

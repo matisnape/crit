@@ -3,6 +3,7 @@ package uisettings
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -40,5 +41,31 @@ func TestCRIT06_4_InvalidTemplatesFallBackAloneToNone(t *testing.T) {
 	snap, problem := Load()
 	if _, ok := snap.Settings["templates"]; ok || snap.Settings["theme"] != "dark" || problem == "" {
 		t.Fatalf("settings = %v, problem = %q", snap.Settings, problem)
+	}
+}
+
+func TestTemplateMetaIsAStoredObjectSetting(t *testing.T) {
+	if !IsSetting("templateMeta") {
+		t.Fatal("templateMeta is not a stored setting")
+	}
+	meta := map[string]any{"seeded": true, "items": map[string]any{"abc": map[string]any{"pinned": true}}}
+	if err := Validate("templateMeta", meta); err != nil {
+		t.Errorf("object rejected: %v", err)
+	}
+	for _, v := range []any{"x", []any{}, 1.0, nil} {
+		if err := Validate("templateMeta", v); err == nil {
+			t.Errorf("%v accepted", v)
+		}
+	}
+	if err := Validate("templateMeta", map[string]any{"items": strings.Repeat("x", maxTemplateMetaBytes)}); err == nil {
+		t.Error("oversized object accepted")
+	}
+	settingsFile(t)
+	snap, err := Save(map[string]any{"templateMeta": meta}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := snap.Settings["templateMeta"]; !ok {
+		t.Fatalf("templateMeta not stored: %v", snap.Settings)
 	}
 }

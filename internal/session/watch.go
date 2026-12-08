@@ -113,13 +113,7 @@ func (s *Session) RefreshFileList() {
 	changes = config.FilterIgnored(changes, s.IgnorePatterns)
 	changes = filterBinary(changes)
 
-	// Snapshot existing files under read lock
-	s.mu.RLock()
-	existing := make(map[string]*FileEntry, len(s.Files))
-	for _, f := range s.Files {
-		existing[f.Path] = f
-	}
-	s.mu.RUnlock()
+	existing, lazyEntries := s.snapshotFilesForRefresh()
 
 	// Fetch numstats if we might need them for lazy files
 	var numstats map[string]vcs.NumstatEntry
@@ -129,12 +123,18 @@ func (s *Session) RefreshFileList() {
 		}
 	}
 
-	built := buildRefreshedFileList(existing, changes, repoRoot, numstats)
+	built := buildRefreshedFileList(existing, changes, repoRoot, numstats, s.languages)
+	hashLazyUpdates(built.updates, lazyEntries)
 
 	// Assign under write lock
 	s.mu.Lock()
 	for _, u := range built.updates {
 		u.entry.Status = u.status
+		// Keep the previous hash when the read failed (e.g. mid-rewrite);
+		// a deleted file has no working-tree hash.
+		if u.entry.Lazy && (u.listedHash != "" || u.status == "deleted") {
+			u.entry.ListedHash = u.listedHash
+		}
 		// A phantom that reappears in the live change list is no longer
 		// orphaned — Branch scope (and other Orphaned readers) must not
 		// keep treating it as "left the review".
@@ -164,6 +164,22 @@ func (s *Session) RefreshFileList() {
 	}
 }
 
+// snapshotFilesForRefresh returns the current entries by path and the set of
+// entries that are lazy, read under the session read lock.
+func (s *Session) snapshotFilesForRefresh() (map[string]*FileEntry, map[*FileEntry]bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	existing := make(map[string]*FileEntry, len(s.Files))
+	lazyEntries := make(map[*FileEntry]bool)
+	for _, f := range s.Files {
+		existing[f.Path] = f
+		if f.Lazy {
+			lazyEntries[f] = true
+		}
+	}
+	return existing, lazyEntries
+}
+
 // fileListUpdate defers Path/Status/OldPath mutation until the write lock.
 type fileListUpdate struct {
 	entry   *FileEntry
@@ -171,6 +187,8 @@ type fileListUpdate struct {
 	oldPath string // set FileEntry.OldPath when non-empty (rename)
 	newPath string // when set, retarget Path/AbsPath (rename handoff)
 	absPath string
+	// listedHash is the refreshed working-tree hash for a still-lazy entry.
+	listedHash string
 }
 
 type refreshedFileList struct {
@@ -182,7 +200,7 @@ type refreshedFileList struct {
 // buildRefreshedFileList maps VCS changes onto existing FileEntries, carrying
 // comments across renames via OldPath (#917). Pure aside from reading new
 // file contents from disk for newly discovered paths.
-func buildRefreshedFileList(existing map[string]*FileEntry, changes []vcs.FileChange, repoRoot string, numstats map[string]vcs.NumstatEntry) refreshedFileList {
+func buildRefreshedFileList(existing map[string]*FileEntry, changes []vcs.FileChange, repoRoot string, numstats map[string]vcs.NumstatEntry, languages config.LanguageRules) refreshedFileList {
 	var out refreshedFileList
 	for i, fc := range changes {
 		absPath := filepath.Join(repoRoot, fc.Path)
@@ -221,16 +239,12 @@ func buildRefreshedFileList(existing map[string]*FileEntry, changes []vcs.FileCh
 			OldPath:  fc.OldPath,
 			AbsPath:  absPath,
 			Status:   fc.Status,
-			FileType: detectFileType(fc.Path),
+			FileType: detectFileType(languages, fc.Path),
 			Comments: []Comment{},
 		}
 
 		if len(changes) > lazyFileThreshold && i >= lazyFileThreshold {
-			fe.Lazy = true
-			if ns, ok := numstats[fc.Path]; ok {
-				fe.LazyAdditions = ns.Additions
-				fe.LazyDeletions = ns.Deletions
-			}
+			populateLazyFile(fe, fc, numstats, true)
 		} else if fc.Status != "deleted" {
 			if data, err := os.ReadFile(absPath); err == nil {
 				fe.Content = string(data)
@@ -241,6 +255,22 @@ func buildRefreshedFileList(existing map[string]*FileEntry, changes []vcs.FileCh
 		out.files = append(out.files, fe)
 	}
 	return out
+}
+
+// hashLazyUpdates re-hashes the working-tree content of entries that were
+// lazy when the file list was snapshotted, so a stale "viewed" mark on a file
+// that never loaded is still dropped. Eager entries are skipped: they carry
+// FileHash from their loaded content.
+func hashLazyUpdates(updates []fileListUpdate, lazyEntries map[*FileEntry]bool) {
+	for i := range updates {
+		u := &updates[i]
+		if !lazyEntries[u.entry] || u.status == "deleted" {
+			continue
+		}
+		if data, err := os.ReadFile(u.absPath); err == nil {
+			u.listedHash = fileHash(data)
+		}
+	}
 }
 
 // pathRename is old→new path for a VCS-reported rename.
@@ -425,40 +455,9 @@ func (s *Session) watchFileMtimes(stop <-chan struct{}) {
 
 			changed := false
 			for _, f := range files {
-				info, err := os.Stat(f.AbsPath)
-				if err != nil {
-					continue
+				if s.applyFileEdit(f, lastMod) {
+					changed = true
 				}
-				modTime := info.ModTime()
-				if modTime.Equal(lastMod[f.Path]) {
-					continue
-				}
-				lastMod[f.Path] = modTime
-
-				data, err := os.ReadFile(f.AbsPath)
-				if err != nil {
-					continue
-				}
-				hash := fileHash(data)
-
-				s.mu.Lock()
-				// Re-check hash under write lock to avoid racing with AddComment.
-				// Without this, a comment added between a read-lock check and this
-				// write lock would be silently discarded.
-				if hash == f.FileHash {
-					s.mu.Unlock()
-					continue
-				}
-				// Snapshot on first edit of a round (markdown files)
-				if f.FileType == "markdown" && s.pendingEdits == 0 {
-					f.PreviousContent = f.Content
-					f.PreviousComments = make([]Comment, len(f.Comments))
-					copy(f.PreviousComments, f.Comments)
-				}
-				f.Content = string(data)
-				f.FileHash = hash
-				s.mu.Unlock()
-				changed = true
 			}
 
 			if changed {
@@ -471,6 +470,83 @@ func (s *Session) watchFileMtimes(stop <-chan struct{}) {
 		case <-s.roundComplete:
 			s.handleRoundCompleteFiles()
 		}
+	}
+}
+
+// applyFileEdit reads f from disk when its mtime has moved and, if the content
+// changed, updates it. It reports whether the content changed.
+//
+// The current round's diff base (PreviousContent) is left alone until
+// round-complete, so an edit during review does not change it (#1082). The
+// next base is normally taken at Finish (setWaitingForAgent). When the agent
+// starts a round without one, the content before the round's first edit is
+// the next base.
+func (s *Session) applyFileEdit(f *FileEntry, lastMod map[string]time.Time) bool {
+	info, err := os.Stat(f.AbsPath)
+	if err != nil {
+		return false
+	}
+	modTime := info.ModTime()
+	if modTime.Equal(lastMod[f.Path]) {
+		return false
+	}
+	lastMod[f.Path] = modTime
+
+	data, err := os.ReadFile(f.AbsPath)
+	if err != nil {
+		return false
+	}
+	hash := fileHash(data)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Re-check hash under write lock to avoid racing with AddComment.
+	// Without this, a comment added between a read-lock check and this
+	// write lock would be silently discarded.
+	if hash == f.FileHash {
+		return false
+	}
+	if f.FileType == "markdown" && !f.hasNextBase {
+		f.setNextBase()
+	}
+	f.Content = string(data)
+	f.FileHash = hash
+	return true
+}
+
+// setNextBase takes the file's current content and comments as the next
+// round's diff base. Caller holds s.mu.
+func (f *FileEntry) setNextBase() {
+	f.nextBase = f.Content
+	f.nextBaseComments = make([]Comment, len(f.Comments))
+	copy(f.nextBaseComments, f.Comments)
+	f.hasNextBase = true
+}
+
+// clearNextBase drops the next round's diff base. Caller holds s.mu.
+func (f *FileEntry) clearNextBase() {
+	f.nextBase = ""
+	f.nextBaseComments = nil
+	f.hasNextBase = false
+}
+
+// takeNextRoundBases sets each markdown file's diff base for the round that
+// is starting: the base applyFileEdit recorded, or, for a file the watcher saw
+// no edit to, its content as the round ends (an edit the watcher has not
+// polled yet is still on disk only, so rereadFileContents shows it as a
+// change). Files mode only; caller holds s.mu.
+func (s *Session) takeNextRoundBases() {
+	for _, f := range s.Files {
+		if f.FileType != "markdown" || f.Status == "deleted" || f.Lazy {
+			continue
+		}
+		if f.hasNextBase {
+			f.PreviousContent = f.nextBase
+			f.PreviousComments = f.nextBaseComments
+		} else {
+			f.PreviousContent = f.Content
+		}
+		f.clearNextBase()
 	}
 }
 
@@ -641,6 +717,10 @@ func (s *Session) handleRoundCompleteGit() {
 
 	s.loadResolvedComments()
 
+	// The branch may have been rebased onto (or merged with) a newer default
+	// branch since the last round; diff against the current merge-base.
+	s.refreshWorkingTreeBaseRef()
+
 	// Refresh file list (agent may have created/deleted files)
 	s.RefreshFileList()
 
@@ -692,6 +772,35 @@ func (s *Session) handleRoundCompleteGit() {
 	s.finishRoundComplete(edits)
 }
 
+// refreshWorkingTreeBaseRef recomputes BaseRef for the working-tree focus so a
+// rebase or merge of the default branch between rounds does not leave the
+// review diffing against the old merge-base (which would pull every commit the
+// default branch gained into the diff). Keeps the current base on error.
+// No-op under FocusRange: the base is pinned to the range.
+func (s *Session) refreshWorkingTreeBaseRef() {
+	s.mu.RLock()
+	v := s.VCS
+	rangeFocus := s.Focus.Kind == FocusRange
+	prev := s.BaseRef
+	s.mu.RUnlock()
+	if v == nil || rangeFocus {
+		return
+	}
+	mb, err := s.baseRefForWorkingTreeDiscovery(v)
+	if err != nil || mb == "" {
+		return
+	}
+	s.mu.Lock()
+	// Skip if a base-branch change or focus switch landed while merge-base ran.
+	if s.Focus.Kind != FocusRange && s.BaseRef == prev {
+		s.BaseRef = mb
+		if s.Focus.Kind == FocusWorkingTree {
+			s.Focus.BaseRef = mb
+		}
+	}
+	s.mu.Unlock()
+}
+
 // relPathFromRoot returns a slash-separated path relative to repoRoot, falling
 // back to the absolute path when the result would escape the root.
 func relPathFromRoot(absPath, repoRoot string) string {
@@ -723,7 +832,7 @@ func (s *Session) buildFileEntry(absPath, repoRoot, baseRef string, vc vcs.VCS) 
 		Path:      relPath,
 		AbsPath:   absPath,
 		Status:    "modified",
-		FileType:  detectFileType(absPath),
+		FileType:  detectFileType(s.languages, relPath),
 		Content:   string(data),
 		FileHash:  fileHash(data),
 		Comments:  []Comment{},
@@ -817,6 +926,12 @@ func (s *Session) handleRoundCompleteFiles() {
 	// rest of the round-complete pipeline (snapshot capture, SSE notify).
 	s.refreshFilesFromCLIDirs()
 
+	// Carry-forward maps comments from PreviousContent, so the new bases
+	// must be in place first.
+	s.mu.Lock()
+	s.takeNextRoundBases()
+	s.mu.Unlock()
+
 	s.loadResolvedComments()
 	s.carryForwardComments()
 
@@ -827,8 +942,8 @@ func (s *Session) handleRoundCompleteFiles() {
 	// Restore phantom entries for files that disappeared but have comments in the review file.
 	s.restoreOrphanedComments()
 
-	// Re-read all file contents and update hashes.
-	// (snapshot markdown PreviousContent in case watcher hasn't polled yet)
+	// Re-read all file contents and update hashes. Edits the watcher has not
+	// polled yet are picked up here; takeNextRoundBases already set the base.
 	//
 	// Capture the round we are about to commit BEFORE rereadFileContents and
 	// BEFORE incrementing ReviewRound. On the first round-complete after boot,

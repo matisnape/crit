@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Crit</title>
+<!-- remote_images allowlist, filled in by the server (internal/server/csp.go). -->
+<meta name="crit-remote-images" content="[]">
 <link rel="icon" type="image/png" sizes="96x96" href="favicon-96x96.png">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
@@ -23,6 +25,8 @@
 <script src="pierre/palettes.js"></script>
 <script src="crit-theme-palette.js"></script>
 <script>window.crit.uiSettings.applyTheme(); window.crit.uiSettings.applyScale();</script>
+<!-- Click-to-load placeholders for remote images, in every mode. -->
+<script src="crit-remote-images.js"></script>
 </head>
 <body>
 
@@ -58,7 +62,10 @@
         <span class="branch-icon">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path fill-rule="evenodd" d="M11.75 2.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5zm-2.25.75a2.25 2.25 0 1 1 3 2.122V6A2.5 2.5 0 0 1 10 8.5H6a1 1 0 0 0-1 1v1.128a2.251 2.251 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.5 0v1.836A2.492 2.492 0 0 1 6 7h4a1 1 0 0 0 1-1v-.628A2.25 2.25 0 0 1 9.5 3.25zM4.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5zM3.5 3.25a.75.75 0 1 1 1.5 0 .75.75 0 0 1-1.5 0z"/></svg>
         </span>
-        <span id="branchName"></span>
+        <span class="header-context-names">
+          <span class="header-repo-name" id="repoName" hidden></span>
+          <span id="branchName"></span>
+        </span>
       </span>
       <div class="stack-chip" id="stackChip" style="display:none">
         <button class="stack-chip-btn" id="stackChipBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="stackPopover">
@@ -99,7 +106,18 @@
         </svg>
       </button>
     </div>
-    <div class="scope-toggle" id="scopeToggle" style="display:none">
+    <div class="scope-toggle" id="scopeToggle" role="group" aria-label="Diff scope" style="display:none">
+      <span class="scope-pin" id="scopePin" hidden>
+        <span class="scope-pin-label" id="scopePinLabel">
+          <svg class="scope-pin-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M1 8h4M11 8h4"/></svg>
+          <span class="scope-pin-kind" id="scopePinKind"></span>
+          <span class="scope-pin-ref" id="scopePinRef"></span>
+          <span class="scope-pin-note" id="scopePinNote"></span>
+        </span>
+        <button type="button" class="scope-pin-clear" id="scopePinClear">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6"/></svg>
+        </button>
+      </span>
       <button class="toggle-btn active" data-scope="all" title="All changes">All</button>
       <button class="toggle-btn" data-scope="branch" title="Committed changes">Branch</button>
       <button class="toggle-btn" data-scope="staged" title="Staged changes">Staged</button>
@@ -125,6 +143,15 @@
     <button class="btn btn-primary" id="finishBtn">Approve</button>
   </div>
 </div>
+
+<section class="prompt-problems" id="promptProblems" aria-label="Finish prompt problems" hidden>
+  <div>
+    <strong>Finish prompt problems</strong>
+    <ul id="promptProblemList" aria-live="polite"></ul>
+    <span id="promptRecheckStatus" role="status"></span>
+  </div>
+  <button type="button" class="btn" id="promptRecheckBtn">Recheck</button>
+</section>
 
 <div id="toc" class="toc toc-hidden">
   <div class="toc-header">
@@ -211,6 +238,15 @@
   </div>
 </div>
 
+<dialog class="waiting-dialog finish-error-dialog" id="finishErrorDialog" aria-labelledby="finishErrorHeading" aria-describedby="finishErrorMessage">
+  <h3 id="finishErrorHeading">Unable to finish review</h3>
+  <p id="finishErrorMessage"></p>
+  <p>Fix the prompt, then try again.</p>
+  <form method="dialog">
+    <button type="submit" class="btn btn-primary" autofocus>Back to review</button>
+  </form>
+</dialog>
+
 <div class="waiting-overlay" id="waitingOverlay" role="dialog" aria-modal="true" aria-labelledby="waitingHeading">
   <div class="waiting-dialog" id="waitingDialog">
     <!-- Header -->
@@ -292,6 +328,7 @@
   <div class="settings-dialog">
     <div class="settings-tabs" role="tablist" aria-label="Settings sections">
       <button class="settings-tab active" data-tab="settings" role="tab" aria-selected="true" aria-controls="settingsPane" id="tab-settings">Settings</button>
+      <button class="settings-tab" data-tab="templates" role="tab" aria-selected="false" aria-controls="templatesPane" id="tab-templates">Comment templates</button>
       <button class="settings-tab" data-tab="shortcuts" role="tab" aria-selected="false" aria-controls="shortcutsPane" id="tab-shortcuts">Shortcuts</button>
       <button class="settings-tab" data-tab="updates" role="tab" aria-selected="false" aria-controls="updatesPane" id="tab-updates">Updates</button>
       <button class="settings-tab" data-tab="about" role="tab" aria-selected="false" aria-controls="aboutPane" id="tab-about">About</button>
@@ -299,6 +336,7 @@
     </div>
     <div class="settings-content">
       <div class="settings-pane active" data-pane="settings" id="settingsPane" role="tabpanel" aria-labelledby="tab-settings"></div>
+      <div class="settings-pane" data-pane="templates" id="templatesPane" role="tabpanel" aria-labelledby="tab-templates"></div>
       <div class="settings-pane" data-pane="shortcuts" id="shortcutsPane" role="tabpanel" aria-labelledby="tab-shortcuts"></div>
       <div class="settings-pane" data-pane="updates" id="updatesPane" role="tabpanel" aria-labelledby="tab-updates"></div>
       <div class="settings-pane" data-pane="about" id="aboutPane" role="tabpanel" aria-labelledby="tab-about"></div>
@@ -500,11 +538,12 @@
       // Shiki highlighting for fenced code (comments, documents), then line-block
       // building (buildLineBlocks). Both must load before app.js.
       var chl = document.createElement('script'); chl.src = 'crit-code-highlight.js'; chl.async = false; document.body.appendChild(chl);
-      // Pluggable renderers (registry, fullscreen overlay, built-in mermaid).
-      // Must load before crit-line-blocks.js and app.js.
+      // Pluggable renderers (registry, fullscreen overlay, built-in mermaid
+      // and excalidraw). Must load before crit-line-blocks.js and app.js.
       var rg = document.createElement('script'); rg.src = 'crit-renderers.js'; rg.async = false; document.body.appendChild(rg);
       var dov = document.createElement('script'); dov.src = 'crit-diagram-overlay.js'; dov.async = false; document.body.appendChild(dov);
       var rm = document.createElement('script'); rm.src = 'crit-renderer-mermaid.js'; rm.async = false; document.body.appendChild(rm);
+      var rx = document.createElement('script'); rx.src = 'crit-renderer-excalidraw.js'; rx.async = false; document.body.appendChild(rx);
       var lb = document.createElement('script'); lb.src = 'crit-line-blocks.js'; lb.async = false; document.body.appendChild(lb);
       // Word-level diff computation (pure functions). Must load before app.js.
       var df = document.createElement('script'); df.src = 'crit-diff-renderer.js'; df.async = false; document.body.appendChild(df);
@@ -529,8 +568,8 @@
       var pv = document.createElement('script'); pv.src = 'crit-pierre-view.js'; pv.async = false; document.body.appendChild(pv);
       var pr = document.createElement('script'); pr.src = 'crit-pierre-runtime.js'; pr.async = false; document.body.appendChild(pr);
       var pd = document.createElement('script'); pd.src = 'crit-pierre-dom.js'; pd.async = false; document.body.appendChild(pd);
-      // Find in the review list (Cmd/Ctrl+F over Pierre's virtualized rows).
-      var fd = document.createElement('script'); fd.src = 'crit-find.js'; fd.async = false; document.body.appendChild(fd);
+      // Comment button above a mouse selection (window.crit.selectionToolbar). Must load before app.js.
+      var st = document.createElement('script'); st.src = 'crit-selection-toolbar.js'; st.async = false; document.body.appendChild(st);
       var a = document.createElement('script'); a.src = 'app.js'; a.async = false; document.body.appendChild(a);
     }
   })();

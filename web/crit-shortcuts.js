@@ -26,6 +26,8 @@
       { id: 'previous_comment', binding: '[', action: 'Previous comment', modes: CODE_REVIEW_ONLY },
       { id: 'next_change', binding: 'n', action: 'Next change', mode: 'file mode', modes: CODE_REVIEW_ONLY },
       { id: 'previous_change', binding: 'Shift+N', action: 'Previous change', mode: 'file mode', modes: CODE_REVIEW_ONLY },
+      { id: 'next_commit', binding: '.', action: 'Next commit (one commit at a time)', mode: 'vcs mode', modes: CODE_REVIEW_ONLY },
+      { id: 'previous_commit', binding: ',', action: 'Previous commit (one commit at a time)', mode: 'vcs mode', modes: CODE_REVIEW_ONLY },
     ]},
     { label: 'Comments', shortcuts: [
       { id: 'comment', binding: 'c', action: 'Comment on focused block (or text selection, with quote)', modes: CODE_REVIEW_ONLY },
@@ -171,6 +173,11 @@
         Minus: '-', Equal: '=',
       };
       if (shiftedCodeKeys[ev.code]) key = shiftedCodeKeys[ev.code];
+    }
+    // macOS Option turns a letter into another glyph (Option+P types π): read
+    // the physical key, so Alt+P is Alt+P on every system.
+    if (ev.altKey && !/^[a-zA-Z]$/.test(key) && /^Key[A-Z]$/.test(ev.code || '')) {
+      key = ev.code.slice(3);
     }
     if (key.length === 1 && /^[a-zA-Z]$/.test(key)) {
       key = shift ? key.toUpperCase() : key.toLowerCase();
